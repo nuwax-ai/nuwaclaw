@@ -4,7 +4,7 @@
  * 包含 handleRequest 主路由函数及所有子路由 handler：
  * /computer/chat、/computer/progress/{id}（SSE）、
  * /computer/agent/status|stop|session/cancel、
- * /computer/notify-resolved、/computer/gui-agent/*、/health
+ * /computer/notify-resolved、/computer/gui-agent/*、/health、/version
  */
 
 import * as http from "http";
@@ -49,6 +49,7 @@ import {
   isComputerPermissionResolveRequest,
 } from "../intervention";
 import { serverState } from "./state";
+import { getComputerVersionInfo } from "./versionInfo";
 import {
   registerSseClient,
   unregisterSseClient,
@@ -733,6 +734,13 @@ export async function handleRequest(
   }
 
   try {
+    if (pathname === "/version" && method === "GET") {
+      const version = await getComputerVersionInfo();
+      res.setHeader("Cache-Control", "no-store");
+      sendJson(res, 200, httpResult(version));
+      return;
+    }
+
     // GET /health
     if (pathname === "/health" && method === "GET") {
       sendJson(res, 200, {
