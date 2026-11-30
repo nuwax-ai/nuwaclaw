@@ -1,6 +1,7 @@
 import { ipcMain } from "electron";
 import log from "electron-log";
 import { z } from "zod";
+import { isLegacyHarnessAlias } from "../services/engines/agentHelpers";
 import { agentService } from "../services/engines/unifiedAgent";
 import { SUPPORTED_AGENT_ENGINES } from "@shared/constants";
 import type { AgentConfig } from "../services/engines/unifiedAgent";
@@ -11,7 +12,10 @@ import {
 
 const agentConfigSchema = z
   .object({
-    engine: z.enum(SUPPORTED_AGENT_ENGINES),
+    engine: z.preprocess(
+      (engine) => (isLegacyHarnessAlias(engine) ? "nuwax-harness" : engine),
+      z.enum(SUPPORTED_AGENT_ENGINES),
+    ),
     workspaceDir: z.string(),
     apiKey: z.string().optional(),
     baseUrl: z.string().optional(),

@@ -67,6 +67,7 @@ import {
 } from "../workspacePaths";
 import { getAppDataDir } from "../system/appPaths";
 import {
+  isLegacyHarnessAlias,
   isRetiredAcpEngineCommand,
   mapAgentCommand,
 } from "../engines/agentHelpers";
@@ -358,7 +359,11 @@ export async function handleComputerChat(
     return;
   }
 
-  if (isRetiredAcpEngineCommand(body.agent_config?.agent_server?.command)) {
+  const requestedEngineCommand = body.agent_config?.agent_server?.command;
+  if (
+    isRetiredAcpEngineCommand(requestedEngineCommand) &&
+    !isLegacyHarnessAlias(requestedEngineCommand)
+  ) {
     sendJson(
       res,
       400,

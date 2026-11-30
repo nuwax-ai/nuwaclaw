@@ -8,6 +8,7 @@
 
 import { EventEmitter } from "events";
 import log from "electron-log";
+import { approvalInterventionService } from "../intervention/approvalInterventionService";
 import { memoryService } from "../memory";
 import { buildModelConfig } from "./utils/buildModelConfig";
 import { perfEmitter } from "./perf/perfEmitter";
@@ -332,6 +333,7 @@ export class UnifiedAgentService extends EventEmitter {
       destroyPromises.push(destroyWithTimeout);
     }
     await Promise.all(destroyPromises);
+    approvalInterventionService.destroy();
     // Final sweep to kill any orphaned processes missed by normal destroy
     await processRegistry.killOrphans().catch(() => {});
     this.engines.clear();

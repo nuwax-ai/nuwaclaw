@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as path from "path";
+import { AcpSetupTimeoutError, withAcpSetupTimeout } from "./acpSetupTimeout";
 import {
   resolveSessionForChat,
   buildWorkDirAndProjectDir,
@@ -385,6 +386,44 @@ describe("resolveSessionForChat", () => {
       expect(result.isNewSession).toBe(true);
       expect(deps.loadSession).toHaveBeenCalled();
       expect(deps.createSession).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits through the Harness soft timeout and recycles before falling back after the hard timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const softTimeout = vi.fn();
+      const recovered = vi.fn().mockResolvedValue(undefined);
+      const deps = makeDeps({
+        engineName: "nuwax-harness",
+        recoverFromTimeout: recovered,
+        loadSession: vi.fn(() =>
+          withAcpSetupTimeout(
+            new Promise<AcpSessionLike>(() => {}),
+            "session/load",
+            40,
+            { ms: 15, onTimeout: softTimeout },
+          ),
+        ),
+      });
+      const pending = resolveSessionForChat(deps, {
+        user_id: "u1",
+        project_id: "p1",
+        session_id: "harness-thread",
+        prompt: "hi",
+      });
+      await vi.advanceTimersByTimeAsync(15);
+      expect(softTimeout).toHaveBeenCalledOnce();
+      expect(deps.createSession).not.toHaveBeenCalled();
+      expect(recovered).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(25);
+      expect(await pending).toMatchObject({ setupPath: "load_timeout→new" });
+      expect(recovered).toHaveBeenCalledWith(expect.any(AcpSetupTimeoutError));
+      expect(recovered.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(deps.createSession).mock.invocationCallOrder[0],
+      );
     } finally {
       vi.useRealTimers();
     }

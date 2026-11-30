@@ -44,14 +44,18 @@ describe("agentHelpers", () => {
       expect(mapAgentCommand("claude-code-acp-ts")).toBe("claude-code");
     });
 
-    it.each(["nuwax-harness", "nuwax-harness-acp-ts"])(
+    it.each(["nuwax-harness", "nuwax-harness-acp-ts", "codex", "codex-cli"])(
       'maps "%s" to Nuwax Harness',
       (command) => expect(mapAgentCommand(command)).toBe("nuwax-harness"),
     );
 
-    it.each(["codex", "codex-cli", "nuwax-codex-acp", "nuwax-codex-acp-ts"])(
-      'does not recognize "%s" as a built-in engine',
-      (command) => expect(mapAgentCommand(command)).toBeNull(),
+    it.each([
+      "codex.exe",
+      "/local/bin/codex-cli",
+      "nuwax-codex-acp",
+      "nuwax-codex-acp-ts",
+    ])('does not recognize "%s" as a built-in engine', (command) =>
+      expect(mapAgentCommand(command)).toBeNull(),
     );
 
     it("should return null for unknown commands", () => {

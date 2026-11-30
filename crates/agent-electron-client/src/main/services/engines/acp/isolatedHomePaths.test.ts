@@ -154,6 +154,25 @@ describe("isolatedHomePaths", () => {
     expect(fs.existsSync(freshHome)).toBe(true);
   });
 
+  it("keeps an old Harness home whose rollout was recently updated", () => {
+    const home = resolveProjectIsolatedHomeDir({
+      kind: "project",
+      userId: "user-a",
+      workDirId: "harness",
+      engine: "nuwax-harness",
+    });
+    const state = path.join(home, ".nuwax-harness");
+    const sessions = path.join(state, "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const rollout = path.join(sessions, "recent.jsonl");
+    fs.writeFileSync(rollout, "current");
+    const old = new Date(Date.now() - 8 * 86_400_000);
+    for (const dir of [home, state, sessions]) fs.utimesSync(dir, old, old);
+
+    expect(pruneStaleProjectIsolatedHomes(7)).toBe(0);
+    expect(fs.existsSync(rollout)).toBe(true);
+  });
+
   it("pruneStaleProjectIsolatedHomes keeps homes newer than retention window", () => {
     const projectsRoot = getProjectIsolatedHomesRoot();
     const recentHome = path.join(

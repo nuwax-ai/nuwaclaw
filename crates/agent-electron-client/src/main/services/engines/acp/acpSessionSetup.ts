@@ -10,6 +10,7 @@ import type { ComputerChatRequest } from "@shared/types/computerTypes";
 import { resolveAgentProjectDir } from "../../workspacePaths";
 import { extractNormalProjectContainerPid } from "../../computer/agentWorkDir";
 import type { NewSessionOpts } from "./acpNewSessionParams";
+import { AcpSetupTimeoutError } from "./acpSetupTimeout";
 import { supportsLoadSession } from "./acpAgentCapabilities";
 
 /**
@@ -115,6 +116,8 @@ export interface SessionSetupDeps {
   loadSession(sessionId: string, opts: NewSessionOpts): Promise<AcpSessionLike>;
   createSession(opts: NewSessionOpts): Promise<{ id: string }>;
   getSessionRecord(id: string): AcpSessionLike;
+  /** Harness 在 RPC 内部计时；硬超时后重启连接再继续。 */
+  recoverFromTimeout?(error: AcpSetupTimeoutError): Promise<void>;
 }
 
 export interface SessionSetupResult {
@@ -215,6 +218,7 @@ export async function resolveSessionForChat(
   };
 
   let setupPath: string = "new";
+  let recycled = false;
 
   if (request.session_id && supportsLoadSession(deps.agentCapabilities)) {
     // 跨引擎：异形态 sessionId 直接跳过 load，避免发出无法取消的挂起 RPC
@@ -247,11 +251,14 @@ export async function resolveSessionForChat(
           },
         );
         // 同引擎但仍可能挂起时的兜底；跨引擎应已被上方形态校验挡住
-        const loaded = await withLoadSessionTimeout(
-          deps.loadSession(request.session_id, sessionOpts),
-          LOAD_SESSION_TIMEOUT_MS,
-          request.session_id,
-        );
+        const load = deps.loadSession(request.session_id, sessionOpts);
+        const loaded = await (deps.recoverFromTimeout
+          ? load
+          : withLoadSessionTimeout(
+              load,
+              LOAD_SESSION_TIMEOUT_MS,
+              request.session_id,
+            ));
         loaded.projectId = request.project_id || request.agent_work_dir;
         return {
           session: loaded,
@@ -260,13 +267,17 @@ export async function resolveSessionForChat(
           setupPath: "load",
         };
       } catch (err) {
-        setupPath = "load_fail→new";
+        if (err instanceof AcpSetupTimeoutError && deps.recoverFromTimeout) {
+          await deps.recoverFromTimeout(err);
+          recycled = true;
+        }
+        setupPath = recycled ? "load_timeout→new" : "load_fail→new";
         log.warn(
           `${deps.logTag} loadSession failed for ${request.session_id}, falling back to newSession:`,
           err,
         );
         log.debug(
-          `${deps.logTag} [startup.diag] path=load_fail→new engine=${deps.engineName}`,
+          `${deps.logTag} [startup.diag] path=${setupPath} engine=${deps.engineName}`,
           {
             prevSessionId: request.session_id,
             error: err instanceof Error ? err.message : String(err),
@@ -291,7 +302,21 @@ export async function resolveSessionForChat(
   }
 
   log.info(`${deps.logTag} 📁 Project workspace: ${projectDir}`);
-  const created = await deps.createSession(sessionOpts);
+  let created: { id: string };
+  try {
+    created = await deps.createSession(sessionOpts);
+  } catch (error) {
+    if (
+      recycled ||
+      !deps.recoverFromTimeout ||
+      !(error instanceof AcpSetupTimeoutError)
+    ) {
+      throw error;
+    }
+    await deps.recoverFromTimeout(error);
+    setupPath = "new_timeout→new";
+    created = await deps.createSession(sessionOpts);
+  }
   const session = deps.getSessionRecord(created.id);
   session.projectId = request.project_id || request.agent_work_dir;
   return {

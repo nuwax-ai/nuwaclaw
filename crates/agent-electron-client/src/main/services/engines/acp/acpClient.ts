@@ -15,6 +15,8 @@
  */
 
 import { spawn, ChildProcess } from "child_process";
+import { once } from "node:events";
+import { getAcpSetupBudget, withAcpSetupTimeout } from "./acpSetupTimeout";
 import { Readable, Writable, Transform } from "stream";
 import * as path from "path";
 import * as os from "os";
@@ -35,6 +37,7 @@ import type { AgentEngineType } from "../types";
 import { applyHarnessModelEnv, applyHarnessRuntimeEnv } from "./harnessEnv";
 import { getAppDataDir } from "../../system/appPaths";
 import {
+  isPersistentIsolatedHome,
   resolveIsolatedHomePath,
   type IsolatedHomeScope,
 } from "./isolatedHomePaths";
@@ -55,6 +58,37 @@ import { resolveCustomAgentBinary } from "../../agentInstaller";
 import { buildSandboxedSpawnArgs } from "../../sandbox/sandboxProcessWrapper";
 import type { SandboxProcessConfig } from "@shared/types/sandbox";
 import { applyOpenAICompatibleEnv } from "./openAICompatRouting";
+
+/** ACP 参数可能包含完整提示词或 MCP 凭据，日志只留协议字段。 */
+export function summarizeAcpWireLine(line: string): {
+  preview: string;
+  streaming: boolean;
+} {
+  try {
+    const message = JSON.parse(line);
+    const method = message?.method;
+    const update = message?.params?.update?.sessionUpdate;
+    const code = message?.error?.code;
+    const kind =
+      typeof method === "string" && /^[a-z_]+(?:\/[a-z_]+)?$/i.test(method)
+        ? method.slice(0, 80)
+        : typeof code === "number"
+          ? `error ${code}`
+          : "response";
+    const streaming =
+      method === "session/update" &&
+      [
+        "agent_thought_chunk",
+        "agent_message_chunk",
+        "tool_call_update",
+        "usage_update",
+      ].includes(update);
+    return { preview: kind, streaming };
+  } catch {
+    // stdout 分片可能只包含一段 JSON，不能安全提取字段。
+    return { preview: "partial ACP message", streaming: false };
+  }
+}
 
 function extractSessionIdFromLine(line: string): string | undefined {
   try {
@@ -266,7 +300,7 @@ export interface AcpClientSideConnection {
       mimeType?: string;
     }>;
     _meta?: { [key: string]: unknown } | null;
-  }): Promise<{ stopReason: string }>;
+  }): Promise<{ stopReason: string; _meta?: Record<string, unknown> }>;
 
   cancel(params: { sessionId: string }): Promise<void>;
 
@@ -448,6 +482,7 @@ export interface AcpConnectionConfig {
   /** Binary arguments (e.g. [] for claude-code-acp-ts, ['acp'] for nuwaxcode) */
   binArgs: string[];
   harnessEnginePath?: string;
+  harnessAdapterVersion?: string;
   /** Whether the binary is a native executable (not a JS file) */
   isNative?: boolean;
   workspaceDir: string;
@@ -572,6 +607,7 @@ export function resolveAcpBinary(engine: string): {
   binArgs: string[];
   isNative: boolean;
   harnessEnginePath?: string;
+  harnessAdapterVersion?: string;
 } {
   if (engine === "claude-code") {
     const packageDir = getAcpPackageDir("claude-code-acp-ts");
@@ -624,6 +660,7 @@ export function resolveAcpBinary(engine: string): {
       binArgs: [],
       isNative: false,
       harnessEnginePath: runtime.enginePath,
+      harnessAdapterVersion: runtime.adapterVersion,
     };
   }
 
@@ -876,17 +913,15 @@ export async function createAcpConnection(
 
   let harnessApiKeyAuth: boolean | undefined;
   if (config.harnessEnginePath) {
-    harnessApiKeyAuth = applyHarnessModelEnv(config, env);
+    harnessApiKeyAuth = applyHarnessModelEnv(config, env, appEnv);
     applyHarnessRuntimeEnv(
       env,
-      config.harnessEnginePath,
+      {
+        enginePath: config.harnessEnginePath,
+        adapterVersion: config.harnessAdapterVersion,
+      },
       isolatedHome,
-      path.join(
-        app.getPath("home"),
-        APP_DATA_DIR_NAME,
-        LOGS_DIR_NAME,
-        "nuwax-harness",
-      ),
+      path.join(app.getPath("home"), APP_DATA_DIR_NAME, LOGS_DIR_NAME),
     );
     env.RUST_LOG ||= "debug";
   } else {
@@ -1078,6 +1113,31 @@ export async function createAcpConnection(
       detached: useDetached,
     });
   }
+  const cleanupFailedSetup = () => {
+    try {
+      sandboxCleanup?.();
+      if (!isPersistentIsolatedHome(isolatedHome)) {
+        fs.rmSync(isolatedHome, { recursive: true, force: true });
+      }
+    } catch (error) {
+      log.warn("[AcpClient] Could not clean up failed setup", error);
+    }
+  };
+  const spawnWait = new AbortController();
+  try {
+    await withAcpSetupTimeout(
+      once(proc, "spawn", { signal: spawnWait.signal }),
+      "engine spawn",
+      getAcpSetupBudget("spawnHardMs"),
+    );
+  } catch (error) {
+    proc.kill("SIGKILL");
+    cleanupFailedSetup();
+    throw error;
+  } finally {
+    spawnWait.abort();
+  }
+
   // Unref so the parent process can exit without waiting for the child
   // (we manage cleanup explicitly via killProcessTree)
   if (useDetached) {
@@ -1151,6 +1211,17 @@ export async function createAcpConnection(
     log.info("[AcpClient] Process exited", { code, signal });
   });
 
+  proc.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EPIPE") {
+      log.warn("[AcpClient] ACP stdin closed while writing", {
+        engine: config.engineType,
+        pid: proc.pid,
+        exitCode: proc.exitCode,
+        signal: proc.signalCode,
+      });
+    }
+  });
+
   /**
    * 使用 Transform 流对 stdout 做“仅打日志并透传”，避免与 SDK 争抢同一 Readable。
    * 若直接对 proc.stdout 同时 on('data') 和 Readable.toWeb(proc.stdout)，
@@ -1164,9 +1235,9 @@ export async function createAcpConnection(
       for (const line of text.split("\n")) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        const preview =
-          trimmed.length > 500 ? trimmed.substring(0, 500) + "..." : trimmed;
-        log.info("[AcpClient stdout] 📥", preview);
+        const { preview, streaming } = summarizeAcpWireLine(trimmed);
+        if (streaming) log.debug("[AcpClient stdout]", preview);
+        else log.info("[AcpClient stdout]", preview);
         if (firstTokenTrace.isDeepMode()) {
           firstTokenTrace.trace(
             "acp.stdout.line",
@@ -1192,9 +1263,8 @@ export async function createAcpConnection(
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const preview =
-        trimmed.length > 500 ? trimmed.substring(0, 500) + "..." : trimmed;
-      log.info("[AcpClient stdin] 📤", preview);
+      const { preview } = summarizeAcpWireLine(trimmed);
+      log.info("[AcpClient stdin]", preview);
       if (firstTokenTrace.isDeepMode()) {
         firstTokenTrace.trace(
           "acp.stdin.line",
@@ -1258,6 +1328,7 @@ export async function createAcpConnection(
     } else {
       proc.kill();
     }
+    cleanupFailedSetup();
     throw e;
   }
 

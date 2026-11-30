@@ -311,7 +311,7 @@ function generateRunId(): string {
  */
 export function createIsolatedEnvironment(
   config: EngineConfig,
-  harnessEnginePath?: string,
+  harness?: { enginePath: string; adapterVersion: string },
 ): {
   env: Record<string, string>;
   runId: string;
@@ -383,13 +383,13 @@ export function createIsolatedEnvironment(
     env.ANTHROPIC_MODEL = config.model;
   }
 
-  if (harnessEnginePath) {
+  if (harness) {
     applyHarnessModelEnv(config, env);
     applyHarnessRuntimeEnv(
       env,
-      harnessEnginePath,
+      harness,
       isolatedHome,
-      path.join(getAppDataDir(), "logs", "nuwax-harness"),
+      path.join(getAppDataDir(), "logs"),
     );
   }
 
@@ -439,7 +439,7 @@ export async function startEngine(
   // 创建隔离环境
   const { env, runId, cleanup } = createIsolatedEnvironment(
     config,
-    harness?.enginePath,
+    harness ?? undefined,
   );
 
   // 构建启动参数
