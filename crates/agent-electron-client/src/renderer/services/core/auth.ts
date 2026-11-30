@@ -182,18 +182,24 @@ async function cacheAndSyncToken(
 
 // ========== 获取本地沙箱配置 ===
 async function getLocalSandboxValue(): Promise<SandboxValue> {
-  const step1Config = (await window.electronAPI?.settings.get(
-    "step1_config",
-  )) as {
-    agentPort?: number;
-    fileServerPort?: number;
-    guiMcpPort?: number;
-    adminServerPort?: number;
-    ttydPort?: number;
-  } | null;
+  const [config, appVersion] = await Promise.all([
+    window.electronAPI?.settings.get("step1_config"),
+    window.electronAPI?.app.getVersion?.().catch(() => undefined),
+  ]);
+  const step1Config = config as
+    | {
+        agentPort?: number;
+        fileServerPort?: number;
+        guiMcpPort?: number;
+        adminServerPort?: number;
+        ttydPort?: number;
+      }
+    | null
+    | undefined;
 
   return {
     hostWithScheme: LOCAL_HOST_URL,
+    version: appVersion?.replace(/^v/i, ""),
     agentPort: step1Config?.agentPort ?? DEFAULT_AGENT_RUNNER_PORT,
     vncPort: 0, // vncPort 未启用
     fileServerPort: step1Config?.fileServerPort ?? DEFAULT_FILE_SERVER_PORT,
