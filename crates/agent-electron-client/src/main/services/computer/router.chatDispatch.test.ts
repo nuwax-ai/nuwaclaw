@@ -109,7 +109,7 @@ describe("handleComputerChat promptDispatched", () => {
       res,
       {
         ...baseChatBody,
-        agent_config: { agent_server: { command: "codex-cli" } },
+        agent_config: { agent_server: { command: "/local/bin/codex-cli" } },
       },
       "computer",
     );
@@ -117,6 +117,28 @@ describe("handleComputerChat promptDispatched", () => {
     expect(res.writeHead).toHaveBeenCalledWith(400, expect.anything());
     expect(JSON.parse(res.body!).code).toBe("ERR_AGENT_ENGINE_REMOVED");
     expect(mockEnsureEngine).not.toHaveBeenCalled();
+  });
+
+  it("dispatches a bare legacy Harness ID through the normal chat entry", async () => {
+    mockChat.mockResolvedValue({
+      code: "0000",
+      message: "success",
+      data: null,
+      tid: null,
+      success: true,
+    });
+    const request = {
+      ...baseChatBody,
+      agent_config: { agent_server: { command: "codex-cli" } },
+    };
+    const res = mockResponse();
+    await handleComputerChat({} as IncomingMessage, res, request, "computer");
+    expect(mockEnsureEngine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent_config: { agent_server: { command: "codex-cli" } },
+      }),
+    );
+    expect(res.writeHead).toHaveBeenCalledWith(200, expect.anything());
   });
 
   it("promptDispatched false 时不更新 project session registry", async () => {

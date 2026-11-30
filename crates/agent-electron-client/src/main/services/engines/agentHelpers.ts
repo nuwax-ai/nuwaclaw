@@ -8,9 +8,18 @@ export function mapAgentCommand(command: string): AgentEngineType | null {
   if (command === "nuwaxcode") return "nuwaxcode";
   if (command === "claude-code" || command === "claude-code-acp-ts")
     return "claude-code";
-  if (command === "nuwax-harness" || command === "nuwax-harness-acp-ts")
+  if (
+    isLegacyHarnessAlias(command) ||
+    command === "nuwax-harness" ||
+    command === "nuwax-harness-acp-ts"
+  )
     return "nuwax-harness";
   return null;
+}
+
+/** Bare IDs from earlier platform payloads still select the bundled Harness. */
+export function isLegacyHarnessAlias(command: unknown): boolean {
+  return command === "codex" || command === "codex-cli";
 }
 
 /** Reject retired executables before custom agent discovery or automatic installation. */

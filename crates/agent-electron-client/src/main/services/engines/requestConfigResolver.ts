@@ -157,7 +157,7 @@ export function resolveRequestEngineParams(args: {
     : undefined;
   const compatibilityModel =
     resolvedEnv?.OPENCODE_MODEL || resolvedEnv?.ANTHROPIC_MODEL;
-  const harnessModel = resolvedEnv?.NUWAX_MODEL;
+  const harnessModel = resolvedEnv?.NUWAX_MODEL || resolvedEnv?.CODEX_MODEL;
   const envModel =
     requiredEngine === "nuwax-harness"
       ? harnessModel || compatibilityModel

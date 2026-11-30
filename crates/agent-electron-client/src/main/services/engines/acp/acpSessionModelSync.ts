@@ -14,6 +14,8 @@ export interface SessionModelConfigLike {
   env?: {
     OPENCODE_MODEL?: string;
     ANTHROPIC_MODEL?: string;
+    NUWAX_MODEL?: string;
+    CODEX_MODEL?: string;
   } | null;
 }
 
@@ -64,12 +66,21 @@ export function normalizeModelSyncErrorMessage(input: {
 export function resolveTargetModelForChat(
   request: ComputerChatRequest,
   config: SessionModelConfigLike | null | undefined,
+  options?: { stripProviderPrefix?: boolean },
 ): string | null {
   const requestModel =
     request.model_provider?.model || request.model_provider?.default_model;
+  const requestedEnv = request.agent_config?.agent_server?.env;
+  const harnessEnvModel = options?.stripProviderPrefix
+    ? requestedEnv?.NUWAX_MODEL ||
+      requestedEnv?.CODEX_MODEL ||
+      config?.env?.NUWAX_MODEL ||
+      config?.env?.CODEX_MODEL
+    : undefined;
   const envModel =
-    request.agent_config?.agent_server?.env?.OPENCODE_MODEL ||
-    request.agent_config?.agent_server?.env?.ANTHROPIC_MODEL;
+    harnessEnvModel ||
+    requestedEnv?.OPENCODE_MODEL ||
+    requestedEnv?.ANTHROPIC_MODEL;
   const resolved = resolveOpenAICompatModel({
     model: requestModel,
     envModel:
@@ -78,9 +89,10 @@ export function resolveTargetModelForChat(
       config?.env?.ANTHROPIC_MODEL ||
       config?.model,
   });
-  return (
-    resolved?.rawModel || requestModel || envModel || config?.model || null
-  );
+  const model = options?.stripProviderPrefix
+    ? resolved?.providerModel
+    : resolved?.rawModel;
+  return model || requestModel || envModel || config?.model || null;
 }
 
 export function resolveCurrentSessionModelId(

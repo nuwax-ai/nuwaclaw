@@ -130,7 +130,9 @@ function createDeferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-function setupEngine(engineType: "claude-code" | "nuwaxcode" = "nuwaxcode") {
+function setupEngine(
+  engineType: "claude-code" | "nuwaxcode" | "nuwax-harness" = "nuwaxcode",
+) {
   const engine = new AcpEngine(engineType);
   const sessionId = "session-test-001";
   const session = {
@@ -914,6 +916,43 @@ describe("AcpEngine.init", () => {
 
     mockGetBundledGitBashPath.mockReturnValue("");
     await engine.destroy();
+  });
+
+  it("reports Harness context exhaustion as a failed turn and keeps the session", async () => {
+    const { engine, sessionId, acpConnection } = setupEngine("nuwax-harness");
+    acpConnection.prompt.mockResolvedValue({
+      stopReason: "end_turn",
+      _meta: {
+        codex: {
+          sessionFailure: {
+            kind: "context_exhausted",
+            category: "request",
+            actions: ["retry"],
+            message: "Context limit",
+          },
+        },
+      },
+    });
+    const progress = vi.fn();
+    const end = vi.fn();
+    engine.on("computer:progress", progress);
+    engine.on("computer:promptEnd", end);
+    await engine.prompt(sessionId, [{ type: "text", text: "hello" }]);
+    expect(progress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        subType: "session_context_exhausted",
+        data: expect.objectContaining({ needsNewSession: false }),
+      }),
+    );
+    expect(end).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        reason: "error",
+        description: "Context limit",
+      }),
+    );
+    expect(await engine.getSession(sessionId)).toMatchObject({ id: sessionId });
   });
 
   it("nuwax-harness 使用 env API key 时应在建会话前激活 ACP auth", async () => {

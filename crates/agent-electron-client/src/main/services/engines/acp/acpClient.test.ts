@@ -176,14 +176,64 @@ describe("resolveAcpBinary — custom node agent", () => {
   });
 });
 
-describe("removed ACP engine", () => {
-  it.each(["codex", "codex-cli", "nuwax-codex-acp-ts", "C:\\tools\\codex.exe"])(
-    'rejects "%s" before custom executable discovery',
+describe("legacy Harness ID", () => {
+  it.each(["codex", "codex-cli"])(
+    "uses the paired runtime for %s",
     async (command) => {
-      mockResolveCustomAgentBinary.mockClear();
-      const { resolveAcpBinary } = await import("./acpClient");
-      expect(() => resolveAcpBinary(command)).toThrow("Use nuwax-harness");
-      expect(mockResolveCustomAgentBinary).not.toHaveBeenCalled();
+      const locator = await import("../../system/binaryLocator");
+      const runtime = {
+        entryPath: "/app/resources/nuwax-harness-acp-ts/dist/index.js",
+        enginePath:
+          "/app/resources/nuwax-harness-acp-ts/vendor/nuwax-harness/0.18.72/nuwax-harness",
+        adapterVersion: "1.2.60",
+      };
+      const resolveRuntime = vi
+        .spyOn(locator, "resolveHarnessRuntime")
+        .mockReturnValue(runtime);
+      try {
+        const { resolveAcpBinary } = await import("./acpClient");
+        expect(resolveAcpBinary(command)).toMatchObject({
+          binPath: runtime.entryPath,
+          harnessEnginePath: runtime.enginePath,
+          harnessAdapterVersion: runtime.adapterVersion,
+        });
+      } finally {
+        resolveRuntime.mockRestore();
+      }
     },
   );
+});
+
+describe("removed ACP engine", () => {
+  it.each([
+    "codex.exe",
+    "/local/bin/codex-cli",
+    "nuwax-codex-acp-ts",
+    "C:\\tools\\codex.exe",
+  ])('rejects "%s" before custom executable discovery', async (command) => {
+    mockResolveCustomAgentBinary.mockClear();
+    const { resolveAcpBinary } = await import("./acpClient");
+    expect(() => resolveAcpBinary(command)).toThrow("Use nuwax-harness");
+    expect(mockResolveCustomAgentBinary).not.toHaveBeenCalled();
+  });
+});
+
+describe("ACP wire logging", () => {
+  it("never emits prompt strings, MCP credentials, or partial input", async () => {
+    const { summarizeAcpWireLine } = await import("./acpClient");
+    expect(
+      summarizeAcpWireLine(
+        '{"method":"session/new","params":{"env":[{"name":"KEY","value":"private-value"}]}}',
+      ),
+    ).toEqual({ preview: "session/new", streaming: false });
+    expect(summarizeAcpWireLine('"text":"private prompt"}')).toEqual({
+      preview: "partial ACP message",
+      streaming: false,
+    });
+    expect(
+      summarizeAcpWireLine(
+        '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk"}}}',
+      ),
+    ).toEqual({ preview: "session/update", streaming: true });
+  });
 });

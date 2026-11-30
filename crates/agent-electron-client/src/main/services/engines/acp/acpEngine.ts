@@ -7,6 +7,16 @@
  * - nuwaxcode   → nuwaxcode acp
  */
 
+import {
+  readSessionFailureMeta,
+  requestsNewSession,
+  shouldFailTurn,
+} from "./acpSessionFailure";
+import {
+  AcpSetupTimeoutError,
+  getAcpSetupBudget,
+  withAcpSetupTimeout,
+} from "./acpSetupTimeout";
 import { EventEmitter } from "events";
 import * as os from "os";
 import * as path from "path";
@@ -525,6 +535,39 @@ export class AcpEngine extends EventEmitter {
     });
   }
 
+  private lifecycleEpoch = 0;
+  private readonly harnessSessionSetups = new Map<
+    string,
+    ReturnType<typeof resolveSessionForChat>
+  >();
+
+  private get usesHarness(): boolean {
+    return (
+      this.engineName === "nuwax-harness" && !this.config?.customEngineCommand
+    );
+  }
+
+  private async recycleHarnessAfterTimeout(
+    error: AcpSetupTimeoutError,
+  ): Promise<void> {
+    const config = this.config;
+    if (
+      !config ||
+      this.activePromptSessions.size > 0 ||
+      this.harnessSessionSetups.size > 1
+    ) {
+      throw error;
+    }
+    log.warn(`${this.logTag} Recycling Harness after ${error.message}`);
+    const epoch = this.lifecycleEpoch;
+    await this.destroy();
+    if (this.lifecycleEpoch !== epoch + 1) {
+      throw new Error("Harness was stopped during session recovery");
+    }
+    const result = await this.init(config);
+    if (!result.ok) throw new Error(result.error || "Harness restart failed");
+  }
+
   private get sandboxCaps() {
     // 自定义下发 agent（如 command=node + bundle.mjs）不是 OpenCode 引擎。
     // mapAgentCommand 失败时 requiredEngine 会 fallback 到 nuwaxcode，
@@ -575,6 +618,7 @@ export class AcpEngine extends EventEmitter {
   // === Lifecycle ===
 
   async init(config: AgentConfig): Promise<EngineInitResult> {
+    const initEpoch = this.lifecycleEpoch;
     const timer = perfEmitter.start();
     firstTokenTrace.trace("acp.init.start", { engine: this.engineName });
     this.config = config;
@@ -600,6 +644,7 @@ export class AcpEngine extends EventEmitter {
         binArgs: resolvedBinArgs,
         isNative,
         harnessEnginePath,
+        harnessAdapterVersion,
       } = resolveAcpBinary(resolveEngine);
       // For custom agents, append agent_server.args as spawn arguments
       const binArgs = config.customEngineArgs
@@ -732,6 +777,7 @@ export class AcpEngine extends EventEmitter {
           binArgs,
           isNative,
           harnessEnginePath,
+          harnessAdapterVersion,
           workspaceDir: config.workspaceDir,
           apiKey: config.apiKey,
           baseUrl: config.baseUrl,
@@ -747,6 +793,31 @@ export class AcpEngine extends EventEmitter {
       );
 
       spawnTimer.end("acp.init.spawn", { engine: this.engineName });
+
+      if (this.lifecycleEpoch !== initEpoch) {
+        try {
+          cleanup();
+          if (proc.pid) {
+            processRegistry.unregister(proc.pid);
+            await killProcessTreeGraceful(proc.pid, 5000);
+          } else {
+            proc.kill();
+          }
+          acpSandboxCleanup?.();
+          if (isolatedHome && !isPersistentIsolatedHome(isolatedHome)) {
+            fs.rmSync(isolatedHome, { recursive: true, force: true });
+          }
+        } catch (error) {
+          log.warn(
+            `${this.logTag} Could not clean up superseded ACP setup`,
+            error,
+          );
+        }
+        return {
+          ok: false,
+          error: "ACP process was stopped during initialization",
+        };
+      }
 
       this.acpConnection = connection;
       this.acpProcess = proc;
@@ -789,14 +860,33 @@ export class AcpEngine extends EventEmitter {
       // Initialize ACP protocol handshake
       const handshakeTimer = perfEmitter.start();
       const acp = await loadAcpSdk();
-      const initResult = await connection.initialize({
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: {
-          terminal: true, // Enable ACP Terminal API (terminal/create, etc.)
-        },
-      });
-      // authenticate 会清空适配器从环境注入的网关配置，仅直连时调用。
-      if (harnessApiKeyAuth) await this.authenticateHarnessWithEnv(connection);
+      const handshake = async () => {
+        const result = await connection.initialize({
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: { terminal: true },
+        });
+        // authenticate 会清空适配器从环境注入的网关配置，仅直连时调用。
+        if (harnessApiKeyAuth && this.lifecycleEpoch === initEpoch) {
+          await this.authenticateHarnessWithEnv(connection);
+        }
+        return result;
+      };
+      const initResult = await (this.usesHarness
+        ? withAcpSetupTimeout(
+            handshake(),
+            "ACP initialize",
+            getAcpSetupBudget("handshakeHardMs"),
+          )
+        : handshake());
+      if (
+        this.acpConnection !== connection ||
+        this.lifecycleEpoch !== initEpoch
+      ) {
+        return {
+          ok: false,
+          error: "ACP process was stopped during initialization",
+        };
+      }
 
       handshakeTimer.end("acp.init.handshake", { engine: this.engineName });
 
@@ -837,19 +927,28 @@ export class AcpEngine extends EventEmitter {
         { engine: this.engineName },
         { error: reason },
       );
-      // Ensure spawned process is cleaned up on init failure
-      await this.destroy().catch(() => {});
-      this.emit(
-        "error",
-        error instanceof Error ? error : new Error(String(error)),
-      );
+      // Ensure spawned process is cleaned up on init failure.
+      if (this.lifecycleEpoch === initEpoch) {
+        await this.destroy().catch(() => {});
+        if (this.listenerCount("error") > 0) {
+          this.emit(
+            "error",
+            error instanceof Error ? error : new Error(String(error)),
+          );
+        }
+      }
       return { ok: false, error: reason };
     }
   }
 
   async destroy(): Promise<void> {
-    // Cancel all active sessions
+    this.lifecycleEpoch++;
+    this._ready = false;
+    // Cancel this engine's sessions and approvals.
     for (const [, session] of this.sessions) {
+      if (session.acpSessionId) {
+        approvalInterventionService.cancelByAcpSession(session.acpSessionId);
+      }
       if (session.acpSessionId && this.activePromptSessions.has(session.id)) {
         try {
           await this.acpConnection?.cancel({ sessionId: session.acpSessionId });
@@ -940,7 +1039,6 @@ export class AcpEngine extends EventEmitter {
     this.activePromptRejects.clear();
     this.promptTurnBySession.clear();
     this.permissions.destroy();
-    approvalInterventionService.destroy();
     this.config = null;
     this._acpAgentName = null;
     this._ready = false;
@@ -1082,12 +1180,31 @@ export class AcpEngine extends EventEmitter {
     const timer = perfEmitter.start();
     let loadResult: { modes?: unknown; configOptions?: unknown };
     try {
-      loadResult = await this.acpConnection.loadSession({
+      const connection = this.acpConnection;
+      const epoch = this.lifecycleEpoch;
+      const load = connection.loadSession!({
         sessionId,
         cwd: sessionCwd,
         mcpServers,
         _meta,
       });
+      loadResult = await (this.usesHarness
+        ? withAcpSetupTimeout(
+            load,
+            "session/load",
+            getAcpSetupBudget("loadHardMs"),
+            {
+              ms: getAcpSetupBudget("loadSoftMs"),
+              onTimeout: () =>
+                log.warn(
+                  `${this.logTag} Harness is still restoring ${sessionId}`,
+                ),
+            },
+          )
+        : load);
+      if (this.acpConnection !== connection || this.lifecycleEpoch !== epoch) {
+        throw new Error("ACP connection changed during session/load");
+      }
     } catch (err) {
       log.warn(`${this.logTag} loadSession RPC failed`, {
         sessionId,
@@ -1196,7 +1313,19 @@ export class AcpEngine extends EventEmitter {
     };
     this.pendingNewSessionRegistration = true;
     try {
-      acpResult = await this.acpConnection.newSession(newSessionParams);
+      const connection = this.acpConnection;
+      const epoch = this.lifecycleEpoch;
+      const create = connection.newSession(newSessionParams);
+      acpResult = await (this.usesHarness
+        ? withAcpSetupTimeout(
+            create,
+            "session/new",
+            getAcpSetupBudget("newSessionHardMs"),
+          )
+        : create);
+      if (this.acpConnection !== connection || this.lifecycleEpoch !== epoch) {
+        throw new Error("ACP connection changed during session/new");
+      }
     } catch (err) {
       log.error(`${this.logTag} ❌ ACP newSession failed:`, err);
       throw err;
@@ -1492,54 +1621,91 @@ export class AcpEngine extends EventEmitter {
         engine: this.engineName,
       });
 
-      const result = await new Promise<{ stopReason: string }>(
-        (resolve, reject) => {
-          this.activePromptRejects.set(sessionId, reject);
+      const result = await new Promise<{
+        stopReason: string;
+        _meta?: Record<string, unknown>;
+      }>((resolve, reject) => {
+        this.activePromptRejects.set(sessionId, reject);
 
-          const promptParams = {
-            sessionId: session.acpSessionId!,
-            prompt: promptContent,
-            _meta: this.buildPromptMeta(_opts),
-          };
-          if (this.sandboxCaps.usesOpencodePromptBehaviors) {
-            log.info(`${this.logTag} acp.prompt.meta`, {
-              sessionId,
-              requestId: _opts?.messageID,
-              mcpInitPolicy: promptParams._meta?.mcpInitPolicy,
-              mcpInitTimeoutMs: promptParams._meta?.mcpInitTimeoutMs,
-            });
-          }
+        const promptParams = {
+          sessionId: session.acpSessionId!,
+          prompt: promptContent,
+          _meta: this.buildPromptMeta(_opts),
+        };
+        if (this.sandboxCaps.usesOpencodePromptBehaviors) {
+          log.info(`${this.logTag} acp.prompt.meta`, {
+            sessionId,
+            requestId: _opts?.messageID,
+            mcpInitPolicy: promptParams._meta?.mcpInitPolicy,
+            mcpInitTimeoutMs: promptParams._meta?.mcpInitTimeoutMs,
+          });
+        }
 
-          executePromptWithRetry(
-            () => this.acpConnection!.prompt(promptParams),
-            {
-              maxAttempts: this.sandboxCaps.usesOpencodePromptBehaviors ? 2 : 1,
-              retryDelayMs: MCP_RETRY_DELAY_MS,
-              logTag: this.logTag,
-              sessionId,
-              promptStartTime,
-              shouldRetry: (err, errMsg) =>
-                !isPromptCancellation(err) &&
-                this.isMcpReconnectFailure(errMsg),
-              getRetryTelemetry: () => getMcpTransportSnapshot(this.acpProcess),
-              onRetry: (info) => {
-                firstTokenTrace.trace(
-                  "acp.prompt.retry.mcp_reconnect",
-                  {
-                    requestId: _opts?.messageID,
-                    sessionId,
-                    projectId: session.projectId,
-                    engine: this.engineName,
-                  },
-                  { ...info },
-                );
+        executePromptWithRetry(() => this.acpConnection!.prompt(promptParams), {
+          maxAttempts: this.sandboxCaps.usesOpencodePromptBehaviors ? 2 : 1,
+          retryDelayMs: MCP_RETRY_DELAY_MS,
+          logTag: this.logTag,
+          sessionId,
+          promptStartTime,
+          shouldRetry: (err, errMsg) =>
+            !isPromptCancellation(err) && this.isMcpReconnectFailure(errMsg),
+          getRetryTelemetry: () => getMcpTransportSnapshot(this.acpProcess),
+          onRetry: (info) => {
+            firstTokenTrace.trace(
+              "acp.prompt.retry.mcp_reconnect",
+              {
+                requestId: _opts?.messageID,
+                sessionId,
+                projectId: session.projectId,
+                engine: this.engineName,
               },
+              { ...info },
+            );
+          },
+        })
+          .then(resolve)
+          .catch(reject);
+      });
+
+      if (this.usesHarness) {
+        const failure = readSessionFailureMeta(result._meta);
+        if (failure) {
+          this.emit("computer:progress", {
+            sessionId,
+            acpSessionId: session.acpSessionId,
+            messageType: "agentSessionUpdate",
+            subType: "session_context_exhausted",
+            data: {
+              category: failure.category,
+              actions: failure.actions,
+              message: failure.message ?? null,
+              needsNewSession: requestsNewSession(failure),
             },
-          )
-            .then(resolve)
-            .catch(reject);
-        },
-      );
+            timestamp: new Date().toISOString(),
+          });
+          if (shouldFailTurn(failure)) {
+            throw new Error(
+              failure.message ||
+                "The request did not fit the model's context window. Retry, shorten the input, or switch to a model with a larger window.",
+            );
+          }
+        }
+        if (
+          result.stopReason !== "end_turn" &&
+          result.stopReason !== "cancelled"
+        ) {
+          const reasons: Record<string, string> = {
+            max_tokens: "The model response reached the output token limit.",
+            max_turn_requests:
+              "The agent reached the request limit for this turn.",
+            refusal: "The model refused the request.",
+          };
+          throw new Error(
+            reasons[result.stopReason] ||
+              `Harness stopped without completing the turn (${result.stopReason ?? "missing stopReason"}).`,
+          );
+        }
+      }
 
       const completedAt = Date.now();
       waitTimer.end("acp.prompt.wait", {
@@ -1826,6 +1992,56 @@ export class AcpEngine extends EventEmitter {
     };
   }
 
+  private async resolveChatSession(
+    request: ComputerChatRequest,
+    config: AgentConfig,
+  ) {
+    const resolve = () =>
+      resolveSessionForChat(
+        {
+          logTag: this.logTag,
+          workspaceDir: config.workspaceDir,
+          // 用于跨引擎 sessionId 形态校验（ses_* vs UUID），避免异引擎 load 挂起
+          engineName: this.engineName,
+          agentCapabilities: this.agentCapabilities,
+          getSession: (id) => this.sessions.get(id),
+          findSessionByProjectId: (pid) => this.findSessionByProjectId(pid),
+          loadSession: async (sessionId, opts) => {
+            const sdk = await this.loadAcpSession(sessionId, opts);
+            return this.sessions.get(sdk.id)!;
+          },
+          createSession: async (opts) => {
+            const sdk = await this.createSession(opts);
+            return { id: sdk.id };
+          },
+          getSessionRecord: (id) => this.sessions.get(id)!,
+          recoverFromTimeout: this.usesHarness
+            ? (error) => this.recycleHarnessAfterTimeout(error)
+            : undefined,
+        },
+        request,
+        {
+          systemPrompt: request.system_prompt,
+          requestId: request.request_id,
+        },
+      );
+    if (!this.usesHarness) return resolve();
+
+    const key = JSON.stringify([
+      request.user_id,
+      request.project_id || request.agent_work_dir || request.session_id,
+    ]);
+    const pending = this.harnessSessionSetups.get(key);
+    if (pending) return pending;
+    const setup = resolve();
+    this.harnessSessionSetups.set(key, setup);
+    try {
+      return await setup;
+    } finally {
+      this.harnessSessionSetups.delete(key);
+    }
+  }
+
   async chat(
     request: ComputerChatRequest,
     dispatch?: ChatDispatchContext,
@@ -1931,31 +2147,7 @@ export class AcpEngine extends EventEmitter {
 
       // 1. Resolve session: memory → load → new
       let restoredVia: SessionRestoredVia = "memory";
-      const setup = await resolveSessionForChat(
-        {
-          logTag: this.logTag,
-          workspaceDir: this.config.workspaceDir,
-          // 用于跨引擎 sessionId 形态校验（ses_* vs UUID），避免异引擎 load 挂起
-          engineName: this.engineName,
-          agentCapabilities: this.agentCapabilities,
-          getSession: (id) => this.sessions.get(id),
-          findSessionByProjectId: (pid) => this.findSessionByProjectId(pid),
-          loadSession: async (sessionId, opts) => {
-            const sdk = await this.loadAcpSession(sessionId, opts);
-            return this.sessions.get(sdk.id)!;
-          },
-          createSession: async (opts) => {
-            const sdk = await this.createSession(opts);
-            return { id: sdk.id };
-          },
-          getSessionRecord: (id) => this.sessions.get(id)!,
-        },
-        request,
-        {
-          systemPrompt: request.system_prompt,
-          requestId: request.request_id,
-        },
-      );
+      const setup = await this.resolveChatSession(request, this.config);
 
       const session = setup.session as AcpSession;
       const isNewSession = setup.isNewSession;
@@ -2001,12 +2193,21 @@ export class AcpEngine extends EventEmitter {
       if (session.acpSessionId) {
         // agent_mode → 本地权限审批；不调用 ACP session/set_mode（引擎保持默认 mode）
         this.syncSessionModeForChat(session.acpSessionId, effectiveMode);
-        const targetModelId = resolveTargetModelForChat(request, this.config);
-        await this.syncSessionModelForChat(
+        const targetModelId = resolveTargetModelForChat(request, this.config, {
+          stripProviderPrefix: this.usesHarness,
+        });
+        const syncModel = this.syncSessionModelForChat(
           session.acpSessionId,
           targetModelId,
           session.resumedModelId ?? session.acpCurrentModelId ?? null,
         );
+        await (this.usesHarness
+          ? withAcpSetupTimeout(
+              syncModel,
+              "session model sync",
+              getAcpSetupBudget("configOptionHardMs"),
+            )
+          : syncModel);
         session.resumedModeState = null;
         session.resumedModelId = null;
         // 每次 chat 请求刷新该会话的 tool_approval_rules（不传则清除，保持向后兼容）
@@ -2213,6 +2414,20 @@ export class AcpEngine extends EventEmitter {
         promptDispatched: true,
       };
     } catch (error) {
+      if (
+        error instanceof AcpSetupTimeoutError &&
+        this.usesHarness &&
+        this.activePromptSessions.size === 0 &&
+        this.harnessSessionSetups.size === 0 &&
+        this.acpConnection
+      ) {
+        await this.destroy().catch((destroyError) => {
+          log.warn(
+            `${this.logTag} Could not close the timed-out Harness connection`,
+            destroyError,
+          );
+        });
+      }
       const rawErrorMsg = toErrorMessage(error);
       const errorMsg = this.isMcpReconnectFailure(rawErrorMsg)
         ? getMcpReconnectPromptMessage()

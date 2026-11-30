@@ -63,13 +63,13 @@ importers:
         version: 1.27.1(zod@3.25.76)
       '@nuwax-ai/agent-kit':
         specifier: file:../agent-kit
-        version: file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.49)
+        version: file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.60)
       '@nuwax-ai/mcp-proxy-ts':
         specifier: 1.5.4
         version: 1.5.4(zod@3.25.76)
       '@nuwax-ai/nuwax-harness-acp-ts':
-        specifier: 1.2.49
-        version: 1.2.49
+        specifier: 1.2.60
+        version: 1.2.60
       '@uiw/react-json-view':
         specifier: 2.0.0-alpha.42
         version: 2.0.0-alpha.42(@babel/runtime@7.29.2)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -1683,19 +1683,19 @@ packages:
     engines: {node: '>=20.3.0'}
     peerDependencies:
       '@agentclientprotocol/sdk': ^0.26.0 || ^1.2.1
-      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.49
+      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.60
 
   '@nuwax-ai/mcp-proxy-ts@1.5.4':
     resolution: {integrity: sha512-PLhwiqSvTVyimatt/Rt1nG/YGvuIBrBTvbb4IL1Ixj+2hsParhji5Te0Qfi9A3/l2HwQQj8GaYWBjI/ItJ1IHA==}
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@nuwax-ai/nuwax-harness-acp-ts@1.2.49':
-    resolution: {integrity: sha512-ut3sOCkjvmTu496c4L5HFWyD8nv0QG36fRjsr4qDFcCC92KZBnd5pJCjlLr5FwoZxwbQMBEdzJ80Vzvmh8szTQ==}
+  '@nuwax-ai/nuwax-harness-acp-ts@1.2.60':
+    resolution: {integrity: sha512-ieDna6owo6FaeIgFaepwm78ud3+64h2NIJglL7sXlar9bhfXvHqkaR2n+Gapq6bcjOPFlSJLtPBjX+DQYakK5w==}
     hasBin: true
 
-  '@nuwax-ai/nuwax-harness@0.18.59':
-    resolution: {integrity: sha512-EZG4wjKJiNxpT7mg6KZO/6Mq6p7+NNAYqz3YlWHwdENK7ywpHibCGPTr/W3Gd3Jw309OIWRtE2wDzGqrEtwXsg==}
+  '@nuwax-ai/nuwax-harness@0.18.72':
+    resolution: {integrity: sha512-ngnoB+vTMBlFhEeqAozUQZHYnOHn+1gifv5B6lINmLuoeaVAPtwHcSTGAQMpd82KyhNMqdQ3QNm9ZEY9ABBNew==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -5557,6 +5557,10 @@ packages:
     resolution: {integrity: sha512-ChjMH33/KetonMTAtpYdgUFr0tbz69Fp2v7zWxQfYZX4g5ZN2nOBXm1R2xyA+lMIKrLKIoKAwFj93jE/avX9cQ==}
     engines: {node: '>=18'}
 
+  tar@7.5.23:
+    resolution: {integrity: sha512-lkukzdoGngZHJZXxW4S/E4Fp9ghTDlyZXrQGRNoJ/LXvDKcXUTq2sg5yQe74po7Voea6n/IN09+wE/QvJMiifA==}
+    engines: {node: '>=18'}
+
   teex@1.0.1:
     resolution: {integrity: sha512-eYE6iEI62Ni1H8oIa7KlDU6uQBtqr4Eajni3wX7rpfXD8ysFx8z0+dri+KWEPWpBsxXfxu58x/0jvTVT1ekOSg==}
 
@@ -5902,6 +5906,10 @@ packages:
     resolution: {integrity: sha512-rfuA6T75H6m5EkbhtEPzre9pT0HPcDI2MMy4+nPFIBks5J8JBAUHD4tRYSgaBOijIEC7SRkC1kKyXTLqbmh9jw==}
     engines: {node: '>=14.0.0'}
 
+  vscode-jsonrpc@9.0.3:
+    resolution: {integrity: sha512-qETYf9PCl1lVfwR+oBmMfc4vP2nqLNA35ABxorw3j06+xlKRgDVxbLgKm4Y/xPL0YWdeDjLoI4ImICIT3nB0zQ==}
+    engines: {node: '>=14.0.0'}
+
   wait-on@8.0.5:
     resolution: {integrity: sha512-J3WlS0txVHkhLRb2FsmRg3dkMTCV1+M6Xra3Ho7HzZDHpE7DCOnoSoCJsZotrmW3uRMhvIJGSKUKrh/MeF4iag==}
     engines: {node: '>=12.0.0'}
@@ -6075,6 +6083,9 @@ packages:
   zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
   zwitch@2.0.4:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
@@ -6089,6 +6100,10 @@ snapshots:
   '@agentclientprotocol/sdk@2.4.0(zod@4.4.3)':
     dependencies:
       zod: 4.4.3
+
+  '@agentclientprotocol/sdk@2.4.0(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
 
   '@ampproject/remapping@2.3.0':
     dependencies:
@@ -7674,10 +7689,10 @@ snapshots:
       - debug
       - encoding
 
-  '@nuwax-ai/agent-kit@file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.49)':
+  '@nuwax-ai/agent-kit@file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.60)':
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
-      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.49
+      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.60
 
   '@nuwax-ai/mcp-proxy-ts@1.5.4(zod@3.25.76)':
     dependencies:
@@ -7687,21 +7702,21 @@ snapshots:
       - supports-color
       - zod
 
-  '@nuwax-ai/nuwax-harness-acp-ts@1.2.49':
+  '@nuwax-ai/nuwax-harness-acp-ts@1.2.60':
     dependencies:
-      '@agentclientprotocol/sdk': 2.4.0(zod@4.4.3)
-      '@nuwax-ai/nuwax-harness': 0.18.59
+      '@agentclientprotocol/sdk': 2.4.0(zod@4.6.7)
+      '@nuwax-ai/nuwax-harness': 0.18.72
       diff: 9.0.0
       open: 11.0.4
-      vscode-jsonrpc: 9.0.1
-      zod: 4.4.3
+      vscode-jsonrpc: 9.0.3
+      zod: 4.6.7
     transitivePeerDependencies:
       - '@modelcontextprotocol/server'
 
-  '@nuwax-ai/nuwax-harness@0.18.59':
+  '@nuwax-ai/nuwax-harness@0.18.72':
     dependencies:
       detect-libc: 2.1.2
-      tar: 7.5.11
+      tar: 7.5.23
       yauzl: 3.4.0
 
   '@pkgjs/parseargs@0.11.0':
@@ -12321,6 +12336,14 @@ snapshots:
       minizlib: 3.1.0
       yallist: 5.0.0
 
+  tar@7.5.23:
+    dependencies:
+      '@isaacs/fs-minipass': 4.0.1
+      chownr: 3.0.0
+      minipass: 7.1.3
+      minizlib: 3.1.0
+      yallist: 5.0.0
+
   teex@1.0.1:
     dependencies:
       streamx: 2.28.1
@@ -12643,6 +12666,8 @@ snapshots:
 
   vscode-jsonrpc@9.0.1: {}
 
+  vscode-jsonrpc@9.0.3: {}
+
   wait-on@8.0.5:
     dependencies:
       axios: 1.13.6
@@ -12800,5 +12825,7 @@ snapshots:
   zod@3.25.76: {}
 
   zod@4.4.3: {}
+
+  zod@4.6.7: {}
 
   zwitch@2.0.4: {}

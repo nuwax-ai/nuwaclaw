@@ -11,6 +11,10 @@ import { createHash } from "crypto";
 import log from "electron-log";
 import { getAppDataDir } from "../../system/appPaths";
 import type { AgentEngineType } from "../types";
+import {
+  HARNESS_HOME_BACKUP_SUFFIX,
+  migrateHarnessDirectory,
+} from "./harnessHome";
 
 export type IsolatedHomeScopeKind = "project" | "ephemeral";
 
@@ -85,13 +89,17 @@ export function resolveProjectIsolatedHomeDir(
   const userId = sanitizePathSegment(scope.userId || "_");
   const workDirId = scopeWorkDirSegment(scope.workDirId || "_");
   const engine = sanitizePathSegment(scope.engine || "unknown");
-  return path.join(
+  const projectRoot = path.join(
     getProjectIsolatedHomesRoot(),
     userId,
     workDirId,
-    engine,
-    HOME_SEGMENT,
   );
+  const engineDir = path.join(projectRoot, engine);
+  const resolvedEngineDir =
+    engine === "nuwax-harness"
+      ? migrateHarnessDirectory(path.join(projectRoot, "codex-cli"), engineDir)
+      : engineDir;
+  return path.join(resolvedEngineDir, HOME_SEGMENT);
 }
 
 export function resolveEphemeralIsolatedHomeDir(): string {
@@ -176,6 +184,30 @@ function shouldSkipHomeForPrune(
   return false;
 }
 
+/** Harness 把活跃会话写在子目录里，home 本身的 mtime 可能一直不变。 */
+function hasRecentHarnessState(homeDir: string, cutoffMs: number): boolean {
+  const pending = [homeDir];
+  let scanned = 0;
+  try {
+    while (pending.length > 0) {
+      const dir = pending.pop()!;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (++scanned > 5_000) return true;
+        const fullPath = path.join(dir, entry.name);
+        if (entry.name.startsWith(`.codex${HARNESS_HOME_BACKUP_SUFFIX}`)) {
+          return true;
+        }
+        if (entry.isSymbolicLink()) continue;
+        if (fs.lstatSync(fullPath).mtimeMs >= cutoffMs) return true;
+        if (entry.isDirectory()) pending.push(fullPath);
+      }
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
 /**
  * 清理 mtime 超过 maxAgeDays 的 project isolated home。
  * 扫描 run/projects 下各层 home 目录，跳过活跃引擎路径。
@@ -200,7 +232,11 @@ export function pruneStaleProjectIsolatedHomes(
     }
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (
+        !entry.isDirectory() ||
+        entry.name.includes(HARNESS_HOME_BACKUP_SUFFIX)
+      )
+        continue;
       const fullPath = path.join(dir, entry.name);
 
       if (entry.name === HOME_SEGMENT) {
@@ -215,6 +251,13 @@ export function pruneStaleProjectIsolatedHomes(
           continue;
         }
         if (now - mtimeMs <= maxAgeMs) continue;
+        const engine = path.basename(parentEngineDir);
+        if (
+          (engine === "nuwax-harness" || engine === "codex-cli") &&
+          hasRecentHarnessState(fullPath, now - maxAgeMs)
+        ) {
+          continue;
+        }
 
         try {
           fs.rmSync(parentEngineDir, { recursive: true, force: true });
@@ -361,7 +404,11 @@ export function pruneProjectIsolatedHomeCaches(
     }
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (
+        !entry.isDirectory() ||
+        entry.name.includes(HARNESS_HOME_BACKUP_SUFFIX)
+      )
+        continue;
       const fullPath = path.join(dir, entry.name);
 
       if (entry.name === HOME_SEGMENT) {
