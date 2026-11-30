@@ -166,12 +166,29 @@ function extractArchive(archivePath, outDir) {
   
   if (ext === '.zip') {
     if (process.platform === 'win32') {
-      const psPath = archivePath.replace(/'/g, "''");
-      const psDest = outDir.replace(/'/g, "''");
-      execSync(
-        `powershell -NoProfile -Command "Expand-Archive -LiteralPath '${psPath}' -DestinationPath '${psDest}' -Force"`,
-        { stdio: 'inherit' }
-      );
+      // Windows: 用系统自带 bsdtar 解压 zip（Windows 10 1803+ 内置，原生支持 zip），显式取 System32 路径：
+      // PATH 上排在前面的可能是 Git Bash 的 GNU tar，它既不认 zip，还会把 "D:\..." 当成远程主机。
+      // Expand-Archive 在 windows-2025-vs2026 runner 的 prepare:all 流程中抛过
+      // "Cannot find an overload for ExtractToDirectory and the argument count: 3"，
+      // 且是非终止错误（退出码 0），仅作兜底。
+      const bsdtar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+      try {
+        if (!fs.existsSync(bsdtar)) {
+          throw new Error(`系统 bsdtar 不存在: ${bsdtar}`);
+        }
+        execSync(`"${bsdtar}" -xf "${archivePath}" -C "${outDir}"`, { stdio: 'inherit' });
+      } catch (e) {
+        console.log('[prepare-node] bsdtar 解压失败，尝试 PowerShell...');
+        // 解压中断可能留下部分文件，清空后再兜底，避免半成品被当成完整产物
+        fs.rmSync(outDir, { recursive: true, force: true });
+        fs.mkdirSync(outDir, { recursive: true });
+        const psPath = archivePath.replace(/'/g, "''");
+        const psDest = outDir.replace(/'/g, "''");
+        execSync(
+          `powershell -NoProfile -Command "Expand-Archive -LiteralPath '${psPath}' -DestinationPath '${psDest}' -Force"`,
+          { stdio: 'inherit' },
+        );
+      }
     } else {
       execSync(`unzip -o -q "${archivePath}" -d "${outDir}"`, { stdio: 'inherit' });
     }
@@ -254,6 +271,11 @@ async function prepareNode(key, suffix) {
     console.log(`[prepare-node] 解压...`);
     extractArchive(archivePath, extractDir);
 
+    // 解压命令可能以退出码 0 静默失败（如 Expand-Archive 的非终止错误），以产物为准
+    if (fs.readdirSync(extractDir).length === 0) {
+      throw new Error(`解压后目录为空: ${extractDir}`);
+    }
+
     // 移动到目标目录（保留符号链接）
     const entries = fs.readdirSync(extractDir);
     if (entries.length === 1) {
@@ -318,6 +340,16 @@ async function prepareNode(key, suffix) {
       }
     }
 
+    // 以关键产物为准：bsdtar 中途失败会回退到 PowerShell，而后者可能以退出码 0 静默失败
+    const isWin = key.startsWith('win32-');
+    const nodeBin = path.join(platformDir, 'bin', isWin ? 'node.exe' : 'node');
+    const npmCli = path.join(platformDir, isWin ? 'bin' : 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    for (const required of [nodeBin, npmCli]) {
+      if (!fs.existsSync(required)) {
+        throw new Error(`解压不完整，缺少: ${required}`);
+      }
+    }
+
     console.log(`[prepare-node] Node.js ${NODE_VERSION} (${key}) 准备完成!`);
 
     // Write .platform-key and .version markers
@@ -327,6 +359,8 @@ async function prepareNode(key, suffix) {
 
   } catch (err) {
     console.error(`[prepare-node] 下载或解压失败:`, err.message);
+    // 不留半成品：无 .platform-key 的残留目录会在下次运行时被当作 legacy 产物跳过
+    fs.rmSync(platformDir, { recursive: true, force: true });
     process.exit(1);
   }
 }

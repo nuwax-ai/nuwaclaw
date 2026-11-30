@@ -23,6 +23,9 @@ NuwaClaw 0.16.1 (Prerelease / Beta)
 
 - macOS x64 改用 Intel runner 原生构建（`macos-26-intel`）：Harness 原生文件要求 Node 运行时与目标架构
   一致，不再交叉编译。
+- 修复 Windows 构建中内置 Node 解压失败的问题：`Expand-Archive` 在 runner 的 `prepare:all` 流程里以退出码 0
+  静默失败。解压改用系统自带 bsdtar（显式 `System32` 路径，避开 Git Bash 的 GNU tar），并以关键产物校验
+  解压结果，不再被静默失败带过。
 
 验证：Electron 全量测试 1,438 项通过、18 项跳过；Agent Kit 84 项通过；主进程 TypeScript 检查、导入边界
 检查及生产构建通过。实机验证在 macOS 完成（旧目录迁移、原会话 ID 恢复、同会话 Chat → Responses 切换、
