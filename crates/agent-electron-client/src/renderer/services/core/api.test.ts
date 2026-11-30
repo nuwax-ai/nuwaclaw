@@ -160,14 +160,12 @@ describe("apiRequest", () => {
   // ---------- HTTP 错误 ----------
 
   it("HTTP 非 2xx → 应抛出 HTTP 错误", async () => {
-    global.fetch = vi
-      .fn()
-      .mockResolvedValue(
-        new Response("Internal Server Error", {
-          status: 500,
-          statusText: "Internal Server Error",
-        }),
-      );
+    global.fetch = vi.fn().mockResolvedValue(
+      new Response("Internal Server Error", {
+        status: 500,
+        statusText: "Internal Server Error",
+      }),
+    );
 
     const { apiRequest } = await loadApi();
 
@@ -216,9 +214,12 @@ describe("apiRequest", () => {
         username: "user1",
         password: "pass1",
         sandboxConfigValue: {
+          version: "0.17.0-beta.1",
           agentPort: 4000,
           vncPort: 0,
           fileServerPort: 60000,
+          guiMcpPort: 60008,
+          adminServerPort: 4000,
         },
       },
       { suppressToast: true },
@@ -227,10 +228,12 @@ describe("apiRequest", () => {
     expect(result.configKey).toBe("ck-abc");
 
     // 验证请求 body 包含正确参数
-    const [, fetchOptions] = (global.fetch as ReturnType<typeof vi.fn>).mock
+    const [url, fetchOptions] = (global.fetch as ReturnType<typeof vi.fn>).mock
       .calls[0];
+    expect(url).toMatch(/\/api\/sandbox\/config\/reg$/);
     const body = JSON.parse(fetchOptions.body);
     expect(body.username).toBe("user1");
     expect(body.password).toBe("pass1");
+    expect(body.sandboxConfigValue.version).toBe("0.17.0-beta.1");
   });
 });

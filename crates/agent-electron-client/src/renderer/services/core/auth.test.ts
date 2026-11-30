@@ -22,12 +22,14 @@ const mockSettingsSet = vi.fn(async (key: string, value: unknown) => {
     store[key] = value;
   }
 });
+const mockGetVersion = vi.fn<() => Promise<string>>();
 
 // Mock window.electronAPI
 vi.stubGlobal("window", {
   electronAPI: {
     app: {
       getDeviceId: vi.fn(async () => "mock-device-id"),
+      getVersion: mockGetVersion,
     },
     settings: {
       get: mockSettingsGet,
@@ -83,6 +85,7 @@ describe("auth - savedKey 认证 (快捷登录)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     store = {};
+    mockGetVersion.mockReset().mockResolvedValue("v0.17.0-beta.1");
     mockRegisterClient.mockResolvedValue(makeRegisterResponse());
   });
 
@@ -166,12 +169,14 @@ describe("auth - savedKey 认证 (快捷登录)", () => {
       expect(params.username).toBe("");
       expect(params.password).toBe("");
       expect(params.savedKey).toBe(SAVED_KEY);
+      expect(params.sandboxConfigValue.version).toBe("0.17.0-beta.1");
     });
 
-    it("username/password 为 null + 有 savedKey → 应正常同步", async () => {
+    it("版本读取失败时仍可通过 savedKey 同步", async () => {
       // username/password 未设置（null）
       store["auth.saved_key"] = SAVED_KEY;
       store["step1_config"] = { serverHost: DOMAIN };
+      mockGetVersion.mockRejectedValueOnce(new Error("Version unavailable"));
 
       const { syncConfigToServer } = await loadAuth();
       const result = await syncConfigToServer({ suppressToast: true });
@@ -181,6 +186,7 @@ describe("auth - savedKey 认证 (快捷登录)", () => {
       expect(params.username).toBe("");
       expect(params.password).toBe("");
       expect(params.savedKey).toBe(SAVED_KEY);
+      expect(params.sandboxConfigValue.version).toBeUndefined();
     });
 
     it("无 username/password/savedKey → 应拒绝", async () => {
@@ -217,6 +223,9 @@ describe("auth - savedKey 认证 (快捷登录)", () => {
 
       expect(result).not.toBeNull();
       expect(mockRegisterClient).toHaveBeenCalledTimes(1);
+      expect(
+        mockRegisterClient.mock.calls[0][0].sandboxConfigValue.version,
+      ).toBe("0.17.0-beta.1");
     });
 
     it("无任何凭证 → 应拒绝", async () => {
@@ -291,6 +300,9 @@ describe("auth - savedKey 认证 (快捷登录)", () => {
       });
 
       expect(result.configKey).toBe(CONFIG_KEY_FROM_SERVER);
+      expect(
+        mockRegisterClient.mock.calls[0][0].sandboxConfigValue.version,
+      ).toBe("0.17.0-beta.1");
 
       // 验证登录后存储了 configKey
       expect(store["auth.config_key"]).toBe(CONFIG_KEY_FROM_SERVER);
