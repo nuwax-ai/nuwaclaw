@@ -24,7 +24,7 @@
   },
   "peerDependencies": {
     "@agentclientprotocol/sdk": "^0.26.0 || ^1.2.1",
-    "@nuwax-ai/nuwax-harness-acp-ts": "1.2.71"
+    "@nuwax-ai/nuwax-harness-acp-ts": "1.2.72"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "^1.4.0",
