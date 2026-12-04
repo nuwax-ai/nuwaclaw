@@ -63,13 +63,13 @@ importers:
         version: 1.27.1(zod@3.25.76)
       '@nuwax-ai/agent-kit':
         specifier: file:../agent-kit
-        version: file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.69)
+        version: file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.71)
       '@nuwax-ai/mcp-proxy-ts':
         specifier: 1.5.4
         version: 1.5.4(zod@3.25.76)
       '@nuwax-ai/nuwax-harness-acp-ts':
-        specifier: 1.2.69
-        version: 1.2.69
+        specifier: 1.2.71
+        version: 1.2.71
       '@uiw/react-json-view':
         specifier: 2.0.0-alpha.42
         version: 2.0.0-alpha.42(@babel/runtime@7.29.2)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -1647,19 +1647,16 @@ packages:
   '@nut-tree-fork/libnut-darwin@2.7.5':
     resolution: {integrity: sha512-LbqtPtMPTJUcg4XoPP2jsU1wc8flBcGyKTerKsIfK9cD7nBHROnO0QksbrsbSWEpLym8T8fRtuU7XEY83l6Z2Q==}
     engines: {node: '>=10.15.3'}
-    cpu: [x64, arm64]
     os: [darwin, linux, win32]
 
   '@nut-tree-fork/libnut-linux@2.7.5':
     resolution: {integrity: sha512-uxaXEcRKnFObAljsoR6tLOBUU1dJ2sctloG6gFgCBGN7+k6Jdv6jZfOuNjd/fpdq2C5WPMm0rtn9EE7h5J3Jcg==}
     engines: {node: '>=10.15.3'}
-    cpu: [x64, arm64]
     os: [darwin, linux, win32]
 
   '@nut-tree-fork/libnut-win32@2.7.5':
     resolution: {integrity: sha512-yqC87zvmFcDPwFrRU40DYhN0xmEVM3aSkOuyF0IX+y1x+HWSu/i0PNklATpPBhGid3QVb/TOHuVoaraMrUFCNw==}
     engines: {node: '>=10.15.3'}
-    cpu: [x64, arm64]
     os: [darwin, linux, win32]
 
   '@nut-tree-fork/libnut@4.2.6':
@@ -1673,7 +1670,6 @@ packages:
   '@nut-tree-fork/nut-js@4.2.6':
     resolution: {integrity: sha512-aI/WCX7gE1HFGPH3EZP/UWqpNMM1NMoM/EkXqp7pKMgXFCi8e5+o5p+jd/QOYpmALv9bQg7+s69nI7FONbMqDg==}
     engines: {node: '>=16'}
-    cpu: [x64, arm64]
     os: [linux, darwin, win32]
 
   '@nut-tree-fork/provider-interfaces@4.2.6':
@@ -1687,19 +1683,19 @@ packages:
     engines: {node: '>=20.3.0'}
     peerDependencies:
       '@agentclientprotocol/sdk': ^0.26.0 || ^1.2.1
-      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.69
+      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.71
 
   '@nuwax-ai/mcp-proxy-ts@1.5.4':
     resolution: {integrity: sha512-PLhwiqSvTVyimatt/Rt1nG/YGvuIBrBTvbb4IL1Ixj+2hsParhji5Te0Qfi9A3/l2HwQQj8GaYWBjI/ItJ1IHA==}
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@nuwax-ai/nuwax-harness-acp-ts@1.2.69':
-    resolution: {integrity: sha512-EZnnevSPqrpR2gXfWAooi2Ch05FyNrUCc4p0x2scVlURJ8pHnL0Mlj6hjE5bbpayUyePfg17vpHmTt8GPOmTBg==}
+  '@nuwax-ai/nuwax-harness-acp-ts@1.2.71':
+    resolution: {integrity: sha512-W8L4HFz5MyRS04sccg1Yx3J4/tdx4paPUoHT4Uk7xX8UUHtWe9lHhVxCgpLLngkcqZz0GaeIVEdYmuQyM2/Hhg==}
     hasBin: true
 
-  '@nuwax-ai/nuwax-harness@0.18.83':
-    resolution: {integrity: sha512-iUNI552mRd3IKW8Yy8BDFwHYk7GwkeDtbs4p+n7OpIo+NOJ/tVRG9Vxjr5HZk13QYTQqs7AhtH0FK+fO7+A2Tw==}
+  '@nuwax-ai/nuwax-harness@0.18.84':
+    resolution: {integrity: sha512-eDAbpn1mM4b0rRFUUSjq6sBFu9rImxuQQ6Wq13kINuClHfwP9zAa2q97AWkWWjPfeslQTaA2u6Do7mrVgKu6Dg==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -7686,10 +7682,10 @@ snapshots:
       - debug
       - encoding
 
-  '@nuwax-ai/agent-kit@file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.69)':
+  '@nuwax-ai/agent-kit@file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.71)':
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
-      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.69
+      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.71
 
   '@nuwax-ai/mcp-proxy-ts@1.5.4(zod@3.25.76)':
     dependencies:
@@ -7699,10 +7695,10 @@ snapshots:
       - supports-color
       - zod
 
-  '@nuwax-ai/nuwax-harness-acp-ts@1.2.69':
+  '@nuwax-ai/nuwax-harness-acp-ts@1.2.71':
     dependencies:
       '@agentclientprotocol/sdk': 2.4.0(zod@4.6.7)
-      '@nuwax-ai/nuwax-harness': 0.18.83
+      '@nuwax-ai/nuwax-harness': 0.18.84
       diff: 9.0.0
       open: 11.0.4
       vscode-jsonrpc: 9.0.3
@@ -7710,7 +7706,7 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/server'
 
-  '@nuwax-ai/nuwax-harness@0.18.83':
+  '@nuwax-ai/nuwax-harness@0.18.84':
     dependencies:
       detect-libc: 2.1.2
       tar: 7.5.23
