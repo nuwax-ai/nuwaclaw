@@ -188,6 +188,60 @@ describe("looseJsonParse", () => {
     expect(looseJsonParse(input)).toEqual({ a: 1, b: 2 });
   });
 
+  it("strips comments that contain quotes", () => {
+    expect(looseJsonParse(`{ /* "quoted" */ a: 1 }`)).toEqual({ a: 1 });
+    expect(looseJsonParse(`{ // it's "quoted"\n a: 1 }`)).toEqual({ a: 1 });
+  });
+
+  it("preserves {env:VAR} templates in JSON5-style input", () => {
+    const input = `{
+      mcpServers: {
+        context7: {
+          command: 'npx',
+          args: ['-y', '@upstash/context7-mcp'],
+          env: { AGENT_ID: '{env:AGENT_ID}' },
+        },
+      },
+    }`;
+    expect(looseJsonParse(input)).toEqual({
+      mcpServers: {
+        context7: {
+          command: "npx",
+          args: ["-y", "@upstash/context7-mcp"],
+          env: { AGENT_ID: "{env:AGENT_ID}" },
+        },
+      },
+    });
+  });
+
+  it("preserves URLs and comment-like text inside strings", () => {
+    const input = `{
+      // real comment
+      url: "https://example.com/mcp", /* real block comment */
+      note: "literal /* not a comment */ and // not a comment",
+    }`;
+    expect(looseJsonParse(input)).toEqual({
+      url: "https://example.com/mcp",
+      note: "literal /* not a comment */ and // not a comment",
+    });
+  });
+
+  it("preserves comma-brace sequences and apostrophes inside strings", () => {
+    expect(looseJsonParse(`{ note: ",}" }`)).toEqual({ note: ",}" });
+    expect(looseJsonParse(`{ note: "it's Bob's" }`)).toEqual({
+      note: "it's Bob's",
+    });
+  });
+
+  it("converts single-quoted strings containing double quotes", () => {
+    expect(looseJsonParse(`{ note: 'say "hi"' }`)).toEqual({
+      note: 'say "hi"',
+    });
+    expect(looseJsonParse(String.raw`{ note: 'it\'s "quoted"' }`)).toEqual({
+      note: `it's "quoted"`,
+    });
+  });
+
   it("throws on genuinely invalid input", () => {
     expect(() => looseJsonParse("{ not json at all")).toThrow();
   });

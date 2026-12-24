@@ -34,9 +34,13 @@ vi.mock("fs", async (importOriginal) => {
   return { ...mod, existsSync: vi.fn(() => false) };
 });
 
-import { buildNewSessionParams } from "./acpNewSessionParams";
+import {
+  buildNewSessionParams,
+  sanitizeMcpServersForLog,
+} from "./acpNewSessionParams";
 import { MCP_IDENTIFIER_PATTERN } from "@main/services/utils/mcpServerName";
 import type { AgentConfig } from "../types";
+import type { AcpMcpServer } from "./acpClient";
 
 describe("buildNewSessionParams — MCP name sanitization", () => {
   it("sanitizes Chinese local MCP server names for ACP", () => {
@@ -96,5 +100,67 @@ describe("buildNewSessionParams — MCP name sanitization", () => {
       ),
     ).toEqual(["ask-question"]);
     expect(names).toHaveLength(2);
+  });
+});
+
+describe("sanitizeMcpServersForLog", () => {
+  it("redacts sensitive stdio env and HTTP headers without mutating input", () => {
+    const servers: AcpMcpServer[] = [
+      {
+        name: "stdio",
+        command: "node",
+        args: [
+          "--token",
+          "arg-secret",
+          "--api-key=eq-secret",
+          "-H",
+          "Authorization: Bearer x",
+          "--agent",
+          "agent-1",
+        ],
+        env: [
+          { name: "AGENT_ID", value: "agent-1" },
+          { name: "ANTHROPIC_API_KEY", value: "sk-secret" },
+        ],
+      },
+      {
+        name: "remote",
+        url: "https://example.com/mcp",
+        type: "http",
+        headers: [
+          { name: "X-Agent-Id", value: "agent-1" },
+          { name: "Authorization", value: "Bearer secret" },
+        ],
+      },
+    ];
+
+    const sanitized = sanitizeMcpServersForLog(servers);
+    expect(sanitized[0]).toMatchObject({
+      args: [
+        "--token",
+        "***",
+        "--api-key=***",
+        "-H",
+        "***",
+        "--agent",
+        "agent-1",
+      ],
+      env: [
+        { name: "AGENT_ID", value: "agent-1" },
+        { name: "ANTHROPIC_API_KEY", value: "***" },
+      ],
+    });
+    expect(sanitized[1]).toMatchObject({
+      headers: [
+        { name: "X-Agent-Id", value: "agent-1" },
+        { name: "Authorization", value: "***" },
+      ],
+    });
+    expect(servers[0]).toMatchObject({
+      env: [
+        { name: "AGENT_ID", value: "agent-1" },
+        { name: "ANTHROPIC_API_KEY", value: "sk-secret" },
+      ],
+    });
   });
 });

@@ -44,6 +44,12 @@ import { getGuiAgentServerUrl } from "./guiAgentServer";
 import { getWindowsMcpUrl } from "./windowsMcp";
 import { discoverStdioMcpTools } from "./discoverStdioMcpTools";
 import {
+  hasMcpTemplates,
+  hasUnresolvedMcpTemplates,
+  resolveLocalMcpTemplates,
+  resolveMcpTemplates,
+} from "./mcpHelpers";
+import {
   filterEnabledMcpServers,
   mergeMcpServerConfigs,
 } from "../utils/mcpServerMerge";
@@ -393,11 +399,6 @@ export function extractRealMcpServers(
     }
   }
 
-  // Build base environment variables for child MCP servers
-  // Use full getAppEnv() to ensure Windows system variables (SystemRoot, COMSPEC, etc.)
-  // and app-internal tool paths (NODE_PATH, NPM_CONFIG_*, UV_*) are available
-  const appEnv = getAppEnv();
-
   const result: Record<string, McpServerEntry> = {};
   for (const [name, srv] of Object.entries(inner)) {
     if (!srv) continue;
@@ -433,11 +434,12 @@ export function extractRealMcpServers(
     // stdio entry — resolve command/args/env
     if (typeof srv.command !== "string") continue;
     const resolved = resolveUvCommand(srv.command, srv.args || [], dir);
-    // Env merge: appEnv as foundation, external env overrides, server-specific env takes precedence
+    // Keep explicit env separate until resolveServersConfig supplies the runtime environment.
+    // External env overrides, server-specific env takes precedence
     result[name] = {
       command: resolved.command,
       args: resolved.args,
-      env: { ...appEnv, ...env, ...(srv.env || {}) },
+      env: { ...env, ...srv.env },
       ...(allowTools ? { allowTools } : {}),
       ...(denyTools ? { denyTools } : {}),
     };
@@ -609,6 +611,8 @@ export interface RemoteMcpServerEntry {
   transport?: "streamable-http" | "sse";
   headers?: Record<string, string>;
   authToken?: string;
+  /** Values explicitly supplied for this local server's HTTP header templates. */
+  env?: Record<string, string>;
   /** 本地 MCP 管理：是否参与 Agent 会话（缺省由调用方按 false 处理） */
   enabled?: boolean;
   /** 工具白名单（只暴露指定工具） */
@@ -646,12 +650,16 @@ export interface McpProxyStatus {
 
 // ========== MCP Proxy Manager ==========
 
+/** 已确认依赖会话变量的 persistent 服务，进程内不得重新提升到全局 bridge。 */
+const sessionDependentPersistentServers = new Set<string>();
+
 class McpProxyManager {
   private config: McpServersConfig = JSON.parse(
     JSON.stringify(DEFAULT_MCP_PROXY_CONFIG),
   );
   /** Cached script path — set by start(), avoids fs I/O on every getStatus() poll */
   private cachedScriptPath: string | null = null;
+  private proxyConfigDir?: string;
   /** Track whether PersistentMcpBridge has been started (lazy initialization) */
   private bridgeStarted = false;
   private lastError: string | null = null;
@@ -820,8 +828,19 @@ class McpProxyManager {
    */
   getPersistentServers(): Record<string, StdioMcpServerEntry> {
     const result: Record<string, StdioMcpServerEntry> = {};
-    for (const [name, entry] of Object.entries(this.config.mcpServers)) {
-      if (!isRemoteEntry(entry) && entry.persistent) result[name] = entry;
+    const servers = filterEnabledMcpServers(
+      mergeMcpServerConfigs(this.config.mcpServers, readLocalMcpServers()),
+    );
+    const resolved = resolveLocalMcpTemplates(servers);
+    for (const [name, entry] of Object.entries(servers)) {
+      if (
+        !isRemoteEntry(entry) &&
+        entry.persistent &&
+        !hasUnresolvedMcpTemplates(resolved[name]) &&
+        !sessionDependentPersistentServers.has(name)
+      ) {
+        result[name] = entry;
+      }
     }
     return result;
   }
@@ -908,6 +927,11 @@ class McpProxyManager {
     this.bridgeStarted = true;
   }
 
+  /** 标记按会话运行的 persistent 服务，防止后续无该变量的会话重新提升到全局 bridge。 */
+  markSessionDependentPersistentServers(names: string[]): void {
+    for (const name of names) sessionDependentPersistentServers.add(name);
+  }
+
   /**
    * ensureBridgeStarted() → 启动 PersistentMcpBridge（已启动则直接命中缓存返回）
    *
@@ -932,7 +956,7 @@ class McpProxyManager {
     if (Object.keys(persistentServers).length > 0) {
       try {
         const resolvedServers = resolveServersConfig(
-          persistentServers,
+          resolveLocalMcpTemplates(persistentServers),
         ) as Record<string, StdioMcpServerEntry>;
         await persistentMcpBridge.start(resolvedServers);
         this.bridgeStarted = true;
@@ -1028,18 +1052,47 @@ class McpProxyManager {
    * 使用应用内置 Node（getNodeBinPathWithFallback）spawn proxy。
    *
    * @param projectId - 可选的项目/会话标识，用于区分不同会话的日志文件
+   * @param requestServers - 本次会话已合并并展开的 MCP 配置
    */
   getAgentMcpConfig(
     projectId?: string,
+    requestServers?: Record<string, McpServerEntry>,
   ): Record<
     string,
     { command: string; args: string[]; env?: Record<string, string> }
   > | null {
-    // 本地配置优先级最高:本地 > this.config（内置 DEFAULT + ACP 下发）。
+    // 会话配置只使用本次请求和本地设置，避免跨会话复用动态 MCP 或已展开的身份。
     const servers = filterEnabledMcpServers(
-      mergeMcpServerConfigs(this.config.mcpServers, readLocalMcpServers()),
+      requestServers
+        ? mergeMcpServerConfigs(
+            DEFAULT_MCP_PROXY_CONFIG.mcpServers,
+            requestServers,
+          )
+        : mergeMcpServerConfigs(
+            this.config.mcpServers,
+            resolveLocalMcpTemplates(readLocalMcpServers()),
+          ),
     );
-    if (!servers || Object.keys(servers).length === 0) {
+    let effectiveServers = servers;
+    if (!requestServers) {
+      const skipped: string[] = [];
+      effectiveServers = Object.fromEntries(
+        Object.entries(servers).filter(([name, entry]) => {
+          if (hasUnresolvedMcpTemplates(entry)) {
+            skipped.push(name);
+            return false;
+          }
+          return true;
+        }),
+      );
+      if (skipped.length > 0) {
+        log.warn(
+          "[McpProxy] Skipped MCP servers with unresolved templates in no-argument path:",
+          skipped,
+        );
+      }
+    }
+    if (!effectiveServers || Object.keys(effectiveServers).length === 0) {
       return null;
     }
 
@@ -1047,7 +1100,7 @@ class McpProxyManager {
 
     // Electron 特有：uv/npx 解析 + appEnv 注入；远程透传
     const hostMap: Record<string, HostMcpServerEntry> = {};
-    for (const [name, entry] of Object.entries(servers)) {
+    for (const [name, entry] of Object.entries(effectiveServers)) {
       if (isRemoteEntry(entry)) {
         hostMap[name] = entry;
         continue;
@@ -1074,10 +1127,14 @@ class McpProxyManager {
         fs.mkdirSync(logsDir, { recursive: true });
       }
 
+      // Proxy configs can contain credentials and per-session identity headers.
+      this.proxyConfigDir ??= fs.mkdtempSync(
+        path.join(os.tmpdir(), "nuwax-mcp-configs-"),
+      );
       const result = loadHostAdapter().rewriteServersToProxyCommands(hostMap, {
         proxyScriptPath: scriptPath,
         nodeBinPath,
-        configDir: path.join(os.tmpdir(), "nuwax-mcp-configs"),
+        configDir: this.proxyConfigDir,
         logDir: logsDir,
         projectId,
         allowTools: this.config.allowTools,
@@ -1131,10 +1188,11 @@ class McpProxyManager {
         }
       }
     }
-    let entry = servers[serverId];
-    if (!entry) {
+    const server = servers[serverId];
+    if (!server) {
       throw new Error(`MCP server not found: ${serverId}`);
     }
+    let entry: McpServerEntry = resolveMcpTemplates(server, server.env);
 
     if (isRemoteEntry(entry)) {
       if (isGuiMcpManagedServerId(serverId)) {
@@ -1190,15 +1248,29 @@ class McpProxyManager {
     return discoverStdioMcpTools(resolvedEntry, { timeoutMs });
   }
 
+  private removeProxyConfigDir(): void {
+    if (!this.proxyConfigDir) return;
+    try {
+      fs.rmSync(this.proxyConfigDir, { recursive: true, force: true });
+      this.proxyConfigDir = undefined;
+    } catch (e) {
+      log.warn("[McpProxy] Proxy config cleanup error:", e);
+    }
+  }
+
   /**
    * 清理（退出时调用）— 停止 PersistentMcpBridge + kill 子进程
    */
   async cleanup(): Promise<void> {
     this.stopLogTail();
+    // 先尝试删除，避免 bridge.stop() 挂起时敏感配置残留；stop 后再重试一次释放文件句柄。
+    this.removeProxyConfigDir();
     try {
       await persistentMcpBridge.stop();
     } catch (e) {
       log.warn("[McpProxy] PersistentMcpBridge cleanup error:", e);
+    } finally {
+      this.removeProxyConfigDir();
     }
   }
 }
@@ -1297,11 +1369,21 @@ export async function syncMcpConfigToProxyAndReload(
       } else {
         if (entry.command === "mcp-proxy") continue;
         if (typeof entry.command !== "string") continue;
+        if (
+          sessionDependentPersistentServers.has(name) &&
+          !hasMcpTemplates(entry)
+        ) {
+          sessionDependentPersistentServers.delete(name);
+        }
         realOnly[name] = {
           command: entry.command,
           args: Array.isArray(entry.args) ? entry.args : [],
           env: entry.env,
-          ...(entry.persistent ? { persistent: true } : {}),
+          ...(sessionDependentPersistentServers.has(name)
+            ? { persistent: false }
+            : entry.persistent
+              ? { persistent: true }
+              : {}),
           ...(entry.allowTools ? { allowTools: entry.allowTools } : {}),
           ...(entry.denyTools ? { denyTools: entry.denyTools } : {}),
         };
@@ -1327,14 +1409,35 @@ export async function syncMcpConfigToProxyAndReload(
     // Bridge 只管理 persistent 服务（如 chrome-devtools），动态 MCP 不进 bridge。
     // 变更检测和重启均只针对 persistent servers，避免动态 MCP 变化时重启 chrome-devtools。
     const persistentOnly = Object.fromEntries(
-      Object.entries(mergedWithEnv).filter(
+      Object.entries(merged).filter(
         ([, e]) => !isRemoteEntry(e) && (e as StdioMcpServerEntry).persistent,
       ),
     ) as Record<string, StdioMcpServerEntry>;
-    const resolvedPersistent = resolveServersConfig(persistentOnly) as Record<
-      string,
-      StdioMcpServerEntry
-    >;
+    const resolvedPersistentCandidates = resolveLocalMcpTemplates(
+      persistentOnly,
+    ) as Record<string, StdioMcpServerEntry>;
+    const persistentForBridgeEntries: Array<[string, StdioMcpServerEntry]> = [];
+    const skippedPersistent: string[] = [];
+    for (const [name, entry] of Object.entries(resolvedPersistentCandidates)) {
+      if (
+        hasUnresolvedMcpTemplates(entry) ||
+        sessionDependentPersistentServers.has(name)
+      ) {
+        skippedPersistent.push(name);
+      } else {
+        persistentForBridgeEntries.push([name, entry]);
+      }
+    }
+    if (skippedPersistent.length > 0) {
+      log.info(
+        "[McpProxy] Persistent servers with unresolved session templates will run per-session:",
+        skippedPersistent,
+      );
+    }
+    const persistentForBridge = Object.fromEntries(persistentForBridgeEntries);
+    const resolvedPersistent = resolveServersConfig(
+      persistentForBridge,
+    ) as Record<string, StdioMcpServerEntry>;
     const prepareMs = Date.now() - prepareStartedAt;
 
     // 更新内存配置（动态 MCP + 默认服务一并写入，供 getAgentMcpConfig 使用）

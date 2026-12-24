@@ -59,6 +59,67 @@ export interface BuiltNewSessionParams {
   _meta: Record<string, unknown> | undefined;
 }
 
+const SENSITIVE_MCP_ENV_KEY =
+  /(key|token|secret|password|authorization|credential|cookie)/i;
+const SENSITIVE_MCP_HEADER_KEY =
+  /(authorization|api[-_]?key|token|secret|password|credential|cookie)/i;
+const SENSITIVE_MCP_ARG_FLAG =
+  /^--?(?:token|api[-_]?key|password|secret|authorization|credential)$/i;
+const MCP_HEADER_ARG_FLAG = /^(?:--header|-H)$/i;
+
+function sanitizeMcpArgs(args: string[]): string[] {
+  const result: string[] = [];
+  let redactNext = false;
+  for (const arg of args) {
+    if (redactNext) {
+      result.push("***");
+      redactNext = false;
+      continue;
+    }
+    if (SENSITIVE_MCP_ARG_FLAG.test(arg) || MCP_HEADER_ARG_FLAG.test(arg)) {
+      result.push(arg);
+      redactNext = true;
+      continue;
+    }
+    const separator = arg.indexOf("=");
+    if (
+      separator > 0 &&
+      (SENSITIVE_MCP_ARG_FLAG.test(arg.slice(0, separator)) ||
+        MCP_HEADER_ARG_FLAG.test(arg.slice(0, separator)))
+    ) {
+      result.push(`${arg.slice(0, separator)}=***`);
+      continue;
+    }
+    result.push(arg);
+  }
+  return result;
+}
+
+/** 日志脱敏：避免 direct-stdio 降级时把展开后的会话密钥写入日志。 */
+export function sanitizeMcpServersForLog(
+  mcpServers: AcpMcpServer[],
+): AcpMcpServer[] {
+  return mcpServers.map((server) => {
+    if ("command" in server) {
+      return {
+        ...server,
+        args: sanitizeMcpArgs(server.args ?? []),
+        env: (server.env ?? []).map(({ name, value }) => ({
+          name,
+          value: SENSITIVE_MCP_ENV_KEY.test(name) ? "***" : value,
+        })),
+      };
+    }
+    return {
+      ...server,
+      headers: (server.headers ?? []).map(({ name, value }) => ({
+        name,
+        value: SENSITIVE_MCP_HEADER_KEY.test(name) ? "***" : value,
+      })),
+    };
+  });
+}
+
 function toAcpMcpServer(
   name: string,
   srv: NewSessionMcpServerInput,

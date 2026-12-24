@@ -4,18 +4,59 @@ import { t } from "../../services/core/i18n";
 /**
  * 宽松 JSON 解析：容忍无引号 key、单引号字符串、尾逗号、注释。
  * 先按标准 JSON.parse（零误伤）；失败再做轻量预处理后重试。
- * 仅面向 MCP 配置的人工输入场景，非通用 JSON5；字符串值内若含 `{key:` 这类片段可能被误判。
+ * 仅面向 MCP 配置的人工输入场景，非通用 JSON5；预处理会跳过字符串内容，
+ * 不会改写 URL、`{env:VAR}`、`,}` 或字符串内的引号。
  */
 export function looseJsonParse(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
     const normalized = text
-      .replace(/\/\/.*$/gm, "")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/,\s*([}\]])/g, "$1")
-      .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1"')
-      .replace(/([{,]\s*)([A-Za-z_$][\w$-]*)(\s*:)/g, '$1"$2"$3');
+      // 先剥离注释；单/双引号字符串整体跳过，注释里的引号不会干扰。
+      .replace(
+        /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\/[^\n]*/g,
+        (_match, quoted: string | undefined) => quoted ?? "",
+      )
+      .replace(
+        /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\//g,
+        (_match, quoted: string | undefined) => quoted ?? " ",
+      )
+      // 再转换单引号字符串；双引号字符串整体跳过，避免把其中的单引号当定界符。
+      .replace(
+        /("(?:\\.|[^"\\])*")|'((?:\\.|[^'\\])*)'/g,
+        (
+          _match,
+          doubleQuoted: string | undefined,
+          singleContent: string | undefined,
+        ) => {
+          if (doubleQuoted !== undefined) return doubleQuoted;
+          const content = (singleContent ?? "").replace(
+            /\\(.)|"/g,
+            (escapedMatch, escaped: string | undefined) => {
+              if (escaped === "'") return "'";
+              if (escaped === '"') return '\\"';
+              return escaped === undefined ? '\\"' : escapedMatch;
+            },
+          );
+          return `"${content}"`;
+        },
+      )
+      // 尾逗号/无引号 key 的处理跳过字符串，避免破坏 URL、{env:VAR}、",}" 等内容。
+      .replace(
+        /("(?:\\.|[^"\\])*")|,\s*([}\]])/g,
+        (_match, quoted: string | undefined, closing: string | undefined) =>
+          quoted ?? closing ?? "",
+      )
+      .replace(
+        /("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_$][\w$-]*)(\s*:)/g,
+        (
+          _match,
+          quoted: string | undefined,
+          prefix: string | undefined,
+          key: string | undefined,
+          suffix: string | undefined,
+        ) => quoted ?? `${prefix ?? ""}"${key ?? ""}"${suffix ?? ""}`,
+      );
     return JSON.parse(normalized);
   }
 }

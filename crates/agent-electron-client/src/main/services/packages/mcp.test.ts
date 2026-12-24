@@ -39,18 +39,24 @@ vi.mock("electron-log", () => ({
 // Mock fs（含 node:fs，供 @nuwax-ai/mcp-proxy-ts Host Adapter 使用）
 const mockExistsSync = vi.fn(() => true);
 const mockMkdirSync = vi.fn();
+const mockMkdtempSync = vi.fn((prefix: string) => prefix + "fixture");
+const mockRmSync = vi.fn();
 const mockWriteFileSync = vi.fn();
 const mockWatchFile = vi.fn();
 const mockUnwatchFile = vi.fn();
 const fsMock = {
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
   mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
+  mkdtempSync: mockMkdtempSync,
+  rmSync: mockRmSync,
   writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   watchFile: (...args: unknown[]) => mockWatchFile(...args),
   unwatchFile: (...args: unknown[]) => mockUnwatchFile(...args),
   default: {
     existsSync: (...args: unknown[]) => mockExistsSync(...args),
     mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
+    mkdtempSync: mockMkdtempSync,
+    rmSync: mockRmSync,
     writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
     watchFile: (...args: unknown[]) => mockWatchFile(...args),
     unwatchFile: (...args: unknown[]) => mockUnwatchFile(...args),
@@ -61,6 +67,7 @@ vi.mock("node:fs", () => fsMock);
 // Mock os
 vi.mock("os", () => ({
   tmpdir: vi.fn(() => "/mock/tmp"),
+  homedir: vi.fn(() => "/mock/home"),
 }));
 
 // Mock crypto（Host Adapter 使用 default import createHash）
@@ -1297,8 +1304,18 @@ describe("McpProxyManager - cleanup async", () => {
     vi.resetModules();
 
     const { mcpProxyManager } = await import("./mcp");
+    await mcpProxyManager.start();
+    mcpProxyManager.setConfig({
+      mcpServers: { time: { command: "npx", args: ["-y", "mcp-time"] } },
+    });
+    mcpProxyManager.getAgentMcpConfig();
+    mockRmSync.mockClear();
 
     await expect(mcpProxyManager.cleanup()).resolves.not.toThrow();
+    expect(mockRmSync).toHaveBeenCalledWith(
+      path.join("/mock/tmp", "nuwax-mcp-configs-fixture"),
+      { recursive: true, force: true },
+    );
   });
 });
 
@@ -1751,6 +1768,698 @@ describe("syncMcpConfigToProxyAndReload - 真实 context_servers 场景", () => 
     expect(Object.keys(bridgeStartArg)).not.toContain(
       "image-understanding-and-generation",
     );
+  });
+});
+
+describe("MCP environment templates", () => {
+  it("prepares HTTP headers and stdio launch fields for each platform chat", async () => {
+    const { parseContextServers, resolveMcpServersForEngine } =
+      await import("../engines/requestConfigResolver");
+    const { resolvePlatformMcpTemplates, rawMcpServersEqual } =
+      await import("./mcpHelpers");
+    const { mcpProxyManager } = await import("./mcp");
+    const aggregateUrl = "https://platform.example/api/mcp/sse?ak=fixture";
+    const rawServers = await parseContextServers({
+      vault: {
+        command: "mcp-proxy",
+        args: [
+          "convert",
+          "--config",
+          JSON.stringify({
+            mcpServers: { vault: { url: "https://vault.example/mcp" } },
+          }),
+          "-H",
+          "X-Nuwax-User-Id=${SYS_USER_ID:-}",
+          "-H",
+          "X-Nuwax-User-Uid=${SYS_USER_UID:-}",
+          "-H",
+          "X-Agent-Id=${AGENT_ID}",
+          "-H",
+          "X-Tenant-Id=${MCP_TENANT_ID:-default-tenant}",
+        ],
+      },
+      platform: {
+        command: "mcp-proxy",
+        args: [
+          "convert",
+          "--config",
+          JSON.stringify({
+            mcpServers: { proxy: { type: "sse", url: aggregateUrl } },
+          }),
+        ],
+      },
+      context7: {
+        command: "mcp-proxy",
+        args: [
+          "convert",
+          "--config",
+          JSON.stringify({
+            mcpServers: {
+              context7: {
+                command: "npx",
+                args: ["-y", "@upstash/context7-mcp", "${AGENT_ID:-unknown}"],
+                headers: { "X-Agent-Id": "${AGENT_ID:-}" },
+                env: {
+                  AGENT_ID: "${AGENT_ID:-}",
+                  TENANT_ID: "${MCP_TENANT_ID:-default-tenant}",
+                },
+              },
+            },
+          }),
+        ],
+      },
+    });
+
+    mcpProxyManager.setConfig({
+      mcpServers: { unrelated: { url: "https://old-chat.example/mcp" } },
+    });
+    await mcpProxyManager.start();
+    const first = resolvePlatformMcpTemplates(rawServers, {
+      SYS_USER_ID: "user-a",
+      SYS_USER_UID: "uid-a",
+      AGENT_ID: "agent-a",
+      MCP_TENANT_ID: "tenant-a",
+    });
+    const second = resolvePlatformMcpTemplates(rawServers, {
+      SYS_USER_ID: "user-b",
+      SYS_USER_UID: "",
+      AGENT_ID: "agent-b",
+    });
+    expect(rawMcpServersEqual(first, second)).toBe(false);
+
+    for (const [engineKey, requestServers, expectedHeaders] of [
+      [
+        "chat-a",
+        first,
+        {
+          "X-Nuwax-User-Id": "user-a",
+          "X-Nuwax-User-Uid": "uid-a",
+          "X-Agent-Id": "agent-a",
+          "X-Tenant-Id": "tenant-a",
+        },
+      ],
+      [
+        "chat-b",
+        second,
+        {
+          "X-Nuwax-User-Id": "user-b",
+          "X-Nuwax-User-Uid": "",
+          "X-Agent-Id": "agent-b",
+          "X-Tenant-Id": "default-tenant",
+        },
+      ],
+    ] as const) {
+      mockWriteFileSync.mockClear();
+      const config = await resolveMcpServersForEngine({
+        engineKey,
+        requestServers,
+      });
+      expect(Object.keys(config ?? {}).sort()).toEqual([
+        "chrome-devtools",
+        "context7",
+        "proxy",
+        "vault",
+      ]);
+      const entries = Object.assign(
+        {},
+        ...mockWriteFileSync.mock.calls.map(
+          ([, json]) => JSON.parse(json as string).mcpServers,
+        ),
+      );
+      expect(entries.vault.headers).toEqual(expectedHeaders);
+      expect(entries.proxy).toMatchObject({ url: aggregateUrl });
+      expect(entries.proxy.headers).toBeUndefined();
+      expect(entries.context7.args).toContain(expectedHeaders["X-Agent-Id"]);
+      expect(entries.context7.env).toMatchObject({
+        AGENT_ID: expectedHeaders["X-Agent-Id"],
+        TENANT_ID: expectedHeaders["X-Tenant-Id"],
+      });
+      expect(entries.context7.headers).toBeUndefined();
+    }
+
+    expect(rawServers.vault).toMatchObject({
+      headers: { "X-Nuwax-User-Id": "${SYS_USER_ID:-}" },
+    });
+    expect(Object.keys(mcpProxyManager.getConfig().mcpServers)).toEqual([
+      "unrelated",
+    ]);
+    await mcpProxyManager.cleanup();
+    expect(mockRmSync).toHaveBeenCalledWith(
+      path.join("/mock/tmp", "nuwax-mcp-configs-fixture"),
+      { recursive: true, force: true },
+    );
+  });
+
+  it("uses only the local server's own env in both settings discovery and chat", async () => {
+    const { mergeRemoteAndLocalMcpConfigs } =
+      await import("../utils/mcpServerMerge");
+    const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
+    const local = {
+      vault: {
+        url: "https://local.example/mcp",
+        headers: {
+          "X-User": "${SYS_USER_ID:-local-default}",
+          "X-Literal": "${UNDEFINED_MCP_VARIABLE}",
+        },
+        authToken: "${VAULT_TOKEN}",
+        env: { VAULT_TOKEN: "fixture-token" },
+      },
+    };
+    const expectedHeaders = {
+      "X-User": "local-default",
+      "X-Literal": "${UNDEFINED_MCP_VARIABLE}",
+    };
+    const discoverRemoteMcpTools = vi.fn().mockResolvedValue(["list"]);
+    vi.doMock("./discoverRemoteMcpTools", () => ({ discoverRemoteMcpTools }));
+    try {
+      const { mcpProxyManager } = await import("./mcp");
+      await mcpProxyManager.start();
+      await expect(
+        mcpProxyManager.discoverTools("vault", { mcpServers: local }),
+      ).resolves.toEqual(["list"]);
+      expect(discoverRemoteMcpTools).toHaveBeenCalledWith(
+        expect.objectContaining({
+          headers: expectedHeaders,
+          authToken: "fixture-token",
+        }),
+      );
+
+      const requestServers = mergeRemoteAndLocalMcpConfigs(
+        {
+          vault: {
+            url: "https://platform.example/mcp",
+            headers: { "X-User": "platform-user" },
+          },
+        },
+        resolveLocalMcpTemplates(local),
+      );
+      mcpProxyManager.getAgentMcpConfig("chat", requestServers);
+      const entries = Object.assign(
+        {},
+        ...mockWriteFileSync.mock.calls.map(
+          ([, json]) => JSON.parse(json as string).mcpServers,
+        ),
+      );
+      expect(entries.vault).toMatchObject({
+        url: local.vault.url,
+        headers: expectedHeaders,
+        authToken: "fixture-token",
+      });
+      expect(entries.vault.env).toBeUndefined();
+      expect(local.vault.authToken).toBe("${VAULT_TOKEN}");
+    } finally {
+      vi.doUnmock("./discoverRemoteMcpTools");
+    }
+  });
+
+  it("expands explicit local stdio variables in discovery and persistent startup", async () => {
+    const discoverStdioMcpTools = vi.fn().mockResolvedValue(["list"]);
+    vi.doMock("./discoverStdioMcpTools", () => ({ discoverStdioMcpTools }));
+    try {
+      const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
+        await import("./mcp");
+      const { persistentMcpBridge } = await import("./persistentMcpBridge");
+      const mcpServers = {
+        fixture: {
+          command: "node",
+          args: ["${APP_VALUE}", "${UNDEFINED_MCP_VARIABLE:-default}"],
+          env: {
+            APP_VALUE: "local",
+            COPY: "${APP_VALUE}",
+            AGENT_ID: "${AGENT_ID:-}",
+            FROM_HOST: "${HOME:-not-in-template-env}",
+          },
+          persistent: true,
+        },
+      };
+      const expected = {
+        args: ["local", "default"],
+        env: {
+          APP_VALUE: "local",
+          COPY: "local",
+          AGENT_ID: "",
+          FROM_HOST: "not-in-template-env",
+          HOME: "/mock/home",
+        },
+      };
+      await expect(
+        mcpProxyManager.discoverTools("fixture", { mcpServers }),
+      ).resolves.toEqual(["list"]);
+      expect(discoverStdioMcpTools).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expected.args,
+          env: expect.objectContaining(expected.env),
+        }),
+        expect.anything(),
+      );
+
+      await syncMcpConfigToProxyAndReload(mcpServers);
+      expect(persistentMcpBridge.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fixture: expect.objectContaining({
+            args: expected.args,
+            env: expect.objectContaining(expected.env),
+          }),
+        }),
+      );
+      expect(mcpProxyManager.getConfig().mcpServers.fixture.env?.COPY).toBe(
+        "${APP_VALUE}",
+      );
+    } finally {
+      vi.doUnmock("./discoverStdioMcpTools");
+    }
+  });
+
+  it("expands local templates on the legacy no-argument path", async () => {
+    vi.doMock("../../db", () => ({
+      readSetting: vi.fn((key: string) =>
+        key === "mcp_local_config"
+          ? {
+              mcpServers: {
+                vault: {
+                  url: "https://local.example/mcp",
+                  headers: { "X-User": "${VAULT_USER:-anonymous}" },
+                  authToken: "${VAULT_TOKEN}",
+                  env: { VAULT_TOKEN: "fixture-token" },
+                },
+              },
+            }
+          : undefined,
+      ),
+      getDb: vi.fn(() => null),
+    }));
+    try {
+      const { mcpProxyManager } = await import("./mcp");
+      await mcpProxyManager.start();
+      mockWriteFileSync.mockClear();
+      mcpProxyManager.getAgentMcpConfig();
+      const entries = Object.assign(
+        {},
+        ...mockWriteFileSync.mock.calls.map(
+          ([, json]) => JSON.parse(json as string).mcpServers,
+        ),
+      );
+      expect(entries.vault).toMatchObject({
+        headers: { "X-User": "anonymous" },
+        authToken: "fixture-token",
+      });
+      expect(entries.vault.env).toBeUndefined();
+    } finally {
+      vi.doUnmock("../../db");
+    }
+  });
+
+  it("distinguishes stdio headers from remote header templates (context7 sample)", async () => {
+    const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
+    const { mcpProxyManager } = await import("./mcp");
+    await mcpProxyManager.start();
+
+    const stdioSample = {
+      context7: {
+        command: "npx",
+        args: ["-y", "@upstash/context7-mcp"],
+        headers: { "X-Agent-Id": "${AGENT_ID:-}" },
+      },
+    };
+    mockWriteFileSync.mockClear();
+    mcpProxyManager.getAgentMcpConfig(
+      "chat",
+      resolveLocalMcpTemplates(stdioSample),
+    );
+    let entries = Object.assign(
+      {},
+      ...mockWriteFileSync.mock.calls.map(
+        ([, json]) => JSON.parse(json as string).mcpServers,
+      ),
+    );
+    expect(entries.context7).toMatchObject({
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp"],
+    });
+    expect(entries.context7.headers).toBeUndefined();
+
+    const remoteSample = {
+      context7: {
+        url: "https://mcp.example.com/mcp",
+        headers: { "X-Agent-Id": "${AGENT_ID:-}" },
+      },
+    };
+    mockWriteFileSync.mockClear();
+    mcpProxyManager.getAgentMcpConfig(
+      "chat",
+      resolveLocalMcpTemplates(remoteSample, { AGENT_ID: "agent-123" }),
+    );
+    entries = Object.assign(
+      {},
+      ...mockWriteFileSync.mock.calls.map(
+        ([, json]) => JSON.parse(json as string).mcpServers,
+      ),
+    );
+    expect(entries.context7).toMatchObject({
+      url: "https://mcp.example.com/mcp",
+      headers: { "X-Agent-Id": "agent-123" },
+    });
+    expect(entries.context7.env).toBeUndefined();
+    expect(remoteSample.context7.headers["X-Agent-Id"]).toBe("${AGENT_ID:-}");
+  });
+
+  it("resolves context7 stdio env templates from all session variables", async () => {
+    const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
+    const { mcpProxyManager } = await import("./mcp");
+    const local = {
+      context7: {
+        command: "npx",
+        args: ["-y", "@upstash/context7-mcp"],
+        env: {
+          AGENT_ID: "${AGENT_ID:-}",
+          SYS_USER_ID: "${SYS_USER_ID:-}",
+          COPY_AGENT_ID: "${AGENT_ID:-}",
+          API_KEY_COPY: "${ANTHROPIC_API_KEY:-not-set}",
+        },
+      },
+    };
+    const resolved = resolveLocalMcpTemplates(local, {
+      AGENT_ID: "agent-123",
+      SYS_USER_ID: "user-456",
+      ANTHROPIC_API_KEY: "sk-session-secret",
+    });
+    expect(resolved.context7).toMatchObject({
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp"],
+      env: {
+        AGENT_ID: "agent-123",
+        SYS_USER_ID: "user-456",
+        COPY_AGENT_ID: "agent-123",
+        API_KEY_COPY: "sk-session-secret",
+      },
+    });
+    expect(local.context7.env.AGENT_ID).toBe("${AGENT_ID:-}");
+
+    await mcpProxyManager.start();
+    mockWriteFileSync.mockClear();
+    mcpProxyManager.getAgentMcpConfig("chat", resolved);
+    const entries = Object.assign(
+      {},
+      ...mockWriteFileSync.mock.calls.map(
+        ([, json]) => JSON.parse(json as string).mcpServers,
+      ),
+    );
+    expect(entries.context7.env).toMatchObject({
+      AGENT_ID: "agent-123",
+      SYS_USER_ID: "user-456",
+      COPY_AGENT_ID: "agent-123",
+      API_KEY_COPY: "sk-session-secret",
+    });
+  });
+
+  it("prefers session variables during local template lookup", async () => {
+    const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
+    const resolved = resolveLocalMcpTemplates(
+      {
+        fixture: {
+          command: "node",
+          args: ["${AGENT_ID:-}"],
+          env: { AGENT_ID: "literal-local", COPY: "${AGENT_ID:-}" },
+        },
+      },
+      { AGENT_ID: "session-value" },
+    );
+    expect(resolved.fixture).toMatchObject({
+      args: ["session-value"],
+      env: { AGENT_ID: "literal-local", COPY: "session-value" },
+    });
+  });
+
+  it("supports ${VAR}, ${VAR:-default}, and {env:VAR} template styles", async () => {
+    const { resolveMcpTemplates, resolveLocalMcpTemplates } =
+      await import("./mcpHelpers");
+    const variables = { AGENT_ID: "agent-123", EMPTY: "" };
+
+    const remote = resolveMcpTemplates(
+      {
+        url: "https://example.com/mcp",
+        headers: {
+          "X-Plain": "${AGENT_ID}",
+          "X-Fallback": "${MISSING:-default}",
+          "X-Env": "{env:AGENT_ID}",
+          "X-Env-Missing": "{env:MISSING}",
+          "X-Empty": "${EMPTY}",
+          "X-Env-Empty": "{env:EMPTY}",
+        },
+        authToken: "{env:AGENT_ID}",
+      },
+      variables,
+    );
+    expect(remote).toMatchObject({
+      headers: {
+        "X-Plain": "agent-123",
+        "X-Fallback": "default",
+        "X-Env": "agent-123",
+        "X-Env-Missing": "{env:MISSING}",
+        "X-Empty": "",
+        "X-Env-Empty": "",
+      },
+      authToken: "agent-123",
+    });
+
+    const stdio = resolveMcpTemplates(
+      {
+        command: "node",
+        args: ["${AGENT_ID}", "{env:AGENT_ID}"],
+        env: { COPY: "{env:AGENT_ID}" },
+      },
+      variables,
+    );
+    expect(stdio).toMatchObject({
+      args: ["agent-123", "agent-123"],
+      env: { COPY: "agent-123" },
+    });
+
+    const local = resolveLocalMcpTemplates(
+      {
+        context7: {
+          command: "npx",
+          args: ["-y", "@upstash/context7-mcp"],
+          env: { AGENT_ID: "{env:AGENT_ID}" },
+        },
+      },
+      variables,
+    );
+    expect(local.context7).toMatchObject({
+      env: { AGENT_ID: "agent-123" },
+    });
+  });
+});
+
+describe("MCP unresolved template handling", () => {
+  it("ignores null entries in local and platform server maps", async () => {
+    const { resolveLocalMcpTemplates, resolvePlatformMcpTemplates } =
+      await import("./mcpHelpers");
+    const servers = {
+      valid: { command: "node", args: [] },
+      invalid: null,
+    } as any;
+
+    expect(Object.keys(resolveLocalMcpTemplates(servers))).toEqual(["valid"]);
+    expect(Object.keys(resolvePlatformMcpTemplates(servers))).toEqual([
+      "valid",
+    ]);
+  });
+
+  it("detects unresolved templates after local resolution", async () => {
+    const { hasUnresolvedMcpTemplates, resolveLocalMcpTemplates } =
+      await import("./mcpHelpers");
+    const resolved = resolveLocalMcpTemplates({
+      safe: {
+        command: "node",
+        args: ["${A}"],
+        env: { A: "safe", B: "${A}" },
+      },
+      unsafe: {
+        command: "node",
+        args: ["${AGENT_ID}"],
+        env: { AGENT_ID: "${AGENT_ID}" },
+      },
+      remote: {
+        url: "https://example.com/mcp",
+        headers: { "X-Agent-Id": "{env:AGENT_ID}" },
+      },
+    });
+
+    expect(hasUnresolvedMcpTemplates(resolved.safe)).toBe(false);
+    expect(hasUnresolvedMcpTemplates(resolved.unsafe)).toBe(true);
+    expect(hasUnresolvedMcpTemplates(resolved.remote)).toBe(true);
+  });
+
+  it("prepares global sync config by demoting session-dependent persistent servers", async () => {
+    const { prepareLocalMcpConfigForGlobalSync } = await import("./mcpHelpers");
+    const servers = {
+      fallback: {
+        command: "node",
+        args: ["${HOME:-not-in-template-env}"],
+        persistent: true,
+      },
+      identity: {
+        command: "node",
+        args: ["${AGENT_ID:-unknown}"],
+        env: { AGENT_ID: "${AGENT_ID:-}" },
+        persistent: true,
+      },
+      dynamic: { command: "node", args: ["x"], persistent: false },
+    };
+
+    const prepared = prepareLocalMcpConfigForGlobalSync(servers, {
+      AGENT_ID: "agent-1",
+    });
+    expect(prepared.fallback).toMatchObject({ persistent: true });
+    expect(prepared.identity).toMatchObject({ persistent: false });
+    expect(prepared.dynamic).toMatchObject({ persistent: false });
+    expect(servers.identity.persistent).toBe(true);
+  });
+
+  it("skips unresolved global and local templates on the no-argument path", async () => {
+    vi.doMock("../../db", () => ({
+      readSetting: vi.fn((key: string) =>
+        key === "mcp_local_config"
+          ? {
+              mcpServers: {
+                local: {
+                  url: "https://local.example/mcp",
+                  headers: { "X-Literal": "ok" },
+                },
+                localTemplate: {
+                  url: "https://local-template.example/mcp",
+                  headers: { "X-Agent": "${AGENT_ID}" },
+                },
+              },
+            }
+          : undefined,
+      ),
+      getDb: vi.fn(() => null),
+    }));
+    try {
+      const { mcpProxyManager } = await import("./mcp");
+      await mcpProxyManager.start();
+      mcpProxyManager.setConfig({
+        mcpServers: {
+          platformTemplate: {
+            url: "https://platform.example/mcp",
+            headers: { "X-Agent": "${AGENT_ID}" },
+          },
+          platformLiteral: {
+            url: "https://platform-literal.example/mcp",
+            headers: { "X-Literal": "ok" },
+          },
+        },
+      });
+      mockWriteFileSync.mockClear();
+      mcpProxyManager.getAgentMcpConfig();
+      const entries = Object.assign(
+        {},
+        ...mockWriteFileSync.mock.calls.map(
+          ([, json]) => JSON.parse(json as string).mcpServers,
+        ),
+      );
+
+      expect(entries.local).toBeDefined();
+      expect(entries.platformLiteral).toBeDefined();
+      expect(entries.platformTemplate).toBeUndefined();
+      expect(entries.localTemplate).toBeUndefined();
+    } finally {
+      vi.doUnmock("../../db");
+    }
+  });
+
+  it("runs unresolved persistent servers per-session instead of in the global bridge", async () => {
+    const local = {
+      safe: {
+        command: "node",
+        args: ["${A}"],
+        env: { A: "safe", B: "${A}" },
+        persistent: true,
+      },
+      session: {
+        command: "node",
+        args: ["${AGENT_ID}"],
+        env: { AGENT_ID: "${AGENT_ID}" },
+        persistent: true,
+      },
+    };
+    vi.doMock("../../db", () => ({
+      readSetting: vi.fn((key: string) =>
+        key === "mcp_local_config" ? { mcpServers: local } : undefined,
+      ),
+      getDb: vi.fn(() => null),
+    }));
+    try {
+      const { mcpProxyManager } = await import("./mcp");
+      const { persistentMcpBridge } = await import("./persistentMcpBridge");
+      const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
+      await mcpProxyManager.start();
+      await mcpProxyManager.ensureBridgeStarted();
+
+      expect(persistentMcpBridge.start).toHaveBeenCalledWith(
+        expect.objectContaining({
+          safe: expect.objectContaining({
+            args: ["safe"],
+            env: expect.objectContaining({ A: "safe", B: "safe" }),
+          }),
+        }),
+      );
+      const bridgeConfig = vi.mocked(persistentMcpBridge.start).mock
+        .calls[0]?.[0];
+      expect(bridgeConfig).not.toHaveProperty("session");
+
+      mockWriteFileSync.mockClear();
+      mcpProxyManager.getAgentMcpConfig(
+        "chat",
+        resolveLocalMcpTemplates(local, { AGENT_ID: "agent-123" }),
+      );
+      const entries = Object.assign(
+        {},
+        ...mockWriteFileSync.mock.calls.map(
+          ([, json]) => JSON.parse(json as string).mcpServers,
+        ),
+      );
+      expect(entries.session).toMatchObject({
+        command: "node",
+        args: ["agent-123"],
+        env: expect.objectContaining({ AGENT_ID: "agent-123" }),
+      });
+    } finally {
+      vi.doUnmock("../../db");
+    }
+  });
+
+  it("keeps session-dependent persistent servers demoted across later syncs", async () => {
+    const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
+      await import("./mcp");
+    const { persistentMcpBridge } = await import("./persistentMcpBridge");
+    mcpProxyManager.markSessionDependentPersistentServers(["identity"]);
+
+    await syncMcpConfigToProxyAndReload({
+      identity: {
+        command: "node",
+        args: ["${AGENT_ID:-unknown}"],
+        persistent: true,
+      },
+    });
+
+    const bridgeConfig = vi.mocked(persistentMcpBridge.start).mock
+      .calls[0]?.[0];
+    expect(bridgeConfig).not.toHaveProperty("identity");
+    expect(mcpProxyManager.getPersistentServers()).not.toHaveProperty(
+      "identity",
+    );
+
+    await syncMcpConfigToProxyAndReload({
+      identity: { command: "node", args: ["literal"], persistent: true },
+    });
+    const lastBridgeConfig = vi
+      .mocked(persistentMcpBridge.start)
+      .mock.calls.at(-1)?.[0];
+    expect(lastBridgeConfig).toHaveProperty("identity");
+    expect(mcpProxyManager.getPersistentServers()).toHaveProperty("identity");
   });
 });
 

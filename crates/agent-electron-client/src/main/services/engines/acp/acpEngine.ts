@@ -69,6 +69,7 @@ import {
 import { AcpPermissionCoordinator } from "./permission/permissionCoordinator";
 import {
   buildNewSessionParams,
+  sanitizeMcpServersForLog,
   type NewSessionOpts,
 } from "./acpNewSessionParams";
 import {
@@ -1304,7 +1305,11 @@ export class AcpEngine extends EventEmitter {
     log.debug(`${this.logTag} newSession debug`, {
       systemPrompt: systemPromptTrimmed,
       systemPromptLength: systemPromptTrimmed?.length ?? 0,
-      mcpServersJson: JSON.stringify(mcpServers, null, 2),
+      mcpServersJson: JSON.stringify(
+        sanitizeMcpServersForLog(mcpServers),
+        null,
+        2,
+      ),
     });
     const timer = perfEmitter.start();
     let acpResult: {
