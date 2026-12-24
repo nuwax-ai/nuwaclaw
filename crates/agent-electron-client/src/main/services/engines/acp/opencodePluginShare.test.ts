@@ -36,7 +36,7 @@ describe("opencodePluginShare", () => {
     fs.mkdirSync(path.join(mockResources, "nuwaxcode"), { recursive: true });
     fs.writeFileSync(
       path.join(mockResources, "nuwaxcode", ".version"),
-      "1.17.5\n",
+      "1.17.17\n",
     );
   });
 
@@ -52,7 +52,7 @@ describe("opencodePluginShare", () => {
   });
 
   it("resolveOpencodePluginVersion reads bundled .version", () => {
-    expect(resolveOpencodePluginVersion()).toBe("1.17.5");
+    expect(resolveOpencodePluginVersion()).toBe("1.17.17");
   });
 
   it("links with dir symlink on Unix and preserves package.json", () => {
