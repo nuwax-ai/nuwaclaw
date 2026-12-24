@@ -63,13 +63,13 @@ importers:
         version: 1.27.1(zod@3.25.76)
       '@nuwax-ai/agent-kit':
         specifier: file:../agent-kit
-        version: file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.81)
+        version: file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.82)
       '@nuwax-ai/mcp-proxy-ts':
         specifier: 1.5.4
         version: 1.5.4(zod@3.25.76)
       '@nuwax-ai/nuwax-harness-acp-ts':
-        specifier: 1.2.81
-        version: 1.2.81
+        specifier: 1.2.82
+        version: 1.2.82
       '@uiw/react-json-view':
         specifier: 2.0.0-alpha.42
         version: 2.0.0-alpha.42(@babel/runtime@7.29.2)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -1687,19 +1687,19 @@ packages:
     engines: {node: '>=20.3.0'}
     peerDependencies:
       '@agentclientprotocol/sdk': ^0.26.0 || ^1.2.1
-      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.81
+      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.82
 
   '@nuwax-ai/mcp-proxy-ts@1.5.4':
     resolution: {integrity: sha512-PLhwiqSvTVyimatt/Rt1nG/YGvuIBrBTvbb4IL1Ixj+2hsParhji5Te0Qfi9A3/l2HwQQj8GaYWBjI/ItJ1IHA==}
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@nuwax-ai/nuwax-harness-acp-ts@1.2.81':
-    resolution: {integrity: sha512-TaRiQrqBPPkNENpg8B81Ea0YBQ96jKltXmGp304K86bgJqrqp0YgufZmv2lLmcvlNXNuhnV7vqmOONvXCfV5lw==}
+  '@nuwax-ai/nuwax-harness-acp-ts@1.2.82':
+    resolution: {integrity: sha512-Ljzy+VmdM0wH9uYQ5PT1y8fE1nILqwQs6p9g5CK98IiaHkevK/Uymo2w3hBaLhDjAawdbLGQ+FjVeUUU/ATCCg==}
     hasBin: true
 
-  '@nuwax-ai/nuwax-harness@0.18.95':
-    resolution: {integrity: sha512-DgXDggBeqJxZqiC0PV33QP61g4X+HTalEL9WRou7Q6XkKlvrRN+EHNFk4DfUrPaSn++D/1xnO8fK2ZD54qIhYA==}
+  '@nuwax-ai/nuwax-harness@0.18.96':
+    resolution: {integrity: sha512-dMWWStAtMtZLGz4V5if0ihDIJHnppzDRUrUC3cRI+c0kZPHSh2tBgXLy6hBzOAEdaGAg0sV00ATAmsEA2559CA==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -7686,10 +7686,10 @@ snapshots:
       - debug
       - encoding
 
-  '@nuwax-ai/agent-kit@file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.81)':
+  '@nuwax-ai/agent-kit@file:crates/agent-kit(@agentclientprotocol/sdk@0.26.0(zod@3.25.76))(@nuwax-ai/nuwax-harness-acp-ts@1.2.82)':
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
-      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.81
+      '@nuwax-ai/nuwax-harness-acp-ts': 1.2.82
 
   '@nuwax-ai/mcp-proxy-ts@1.5.4(zod@3.25.76)':
     dependencies:
@@ -7699,10 +7699,10 @@ snapshots:
       - supports-color
       - zod
 
-  '@nuwax-ai/nuwax-harness-acp-ts@1.2.81':
+  '@nuwax-ai/nuwax-harness-acp-ts@1.2.82':
     dependencies:
       '@agentclientprotocol/sdk': 2.4.0(zod@4.6.7)
-      '@nuwax-ai/nuwax-harness': 0.18.95
+      '@nuwax-ai/nuwax-harness': 0.18.96
       diff: 9.0.0
       open: 11.0.4
       vscode-jsonrpc: 9.0.3
@@ -7710,7 +7710,7 @@ snapshots:
     transitivePeerDependencies:
       - '@modelcontextprotocol/server'
 
-  '@nuwax-ai/nuwax-harness@0.18.95':
+  '@nuwax-ai/nuwax-harness@0.18.96':
     dependencies:
       detect-libc: 2.1.2
       tar: 7.5.23
