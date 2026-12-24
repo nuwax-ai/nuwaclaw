@@ -46,6 +46,7 @@ import { discoverStdioMcpTools } from "./discoverStdioMcpTools";
 import {
   hasMcpTemplates,
   hasUnresolvedMcpTemplates,
+  isSessionScopedPersistentServer,
   resolveLocalMcpTemplates,
   resolveMcpTemplates,
 } from "./mcpHelpers";
@@ -653,7 +654,7 @@ export interface McpProxyStatus {
 
 // ========== MCP Proxy Manager ==========
 
-/** 已确认依赖会话变量的 persistent 服务，进程内不得重新提升到全局 bridge。 */
+/** 含模板语法、按会话运行的 persistent 服务；会话配置不得复用 bridge 中的同名实例。 */
 const sessionDependentPersistentServers = new Set<string>();
 
 class McpProxyManager {
@@ -838,16 +839,16 @@ class McpProxyManager {
     const servers = filterEnabledMcpServers(
       mergeMcpServerConfigs(this.config.mcpServers, readLocalMcpServers()),
     );
-    const resolved = resolveLocalMcpTemplates(servers);
     for (const [name, entry] of Object.entries(servers)) {
+      if (isRemoteEntry(entry) || !entry.persistent) continue;
+      // 含模板语法的 persistent 服务一律按会话运行，不进全局 bridge
       if (
-        !isRemoteEntry(entry) &&
-        entry.persistent &&
-        !hasUnresolvedMcpTemplates(resolved[name]) &&
-        !sessionDependentPersistentServers.has(name)
+        isSessionScopedPersistentServer(entry) ||
+        sessionDependentPersistentServers.has(name)
       ) {
-        result[name] = entry;
+        continue;
       }
+      result[name] = entry;
     }
     return result;
   }
@@ -939,7 +940,7 @@ class McpProxyManager {
     this.bridgeStarted = true;
   }
 
-  /** 标记按会话运行的 persistent 服务，防止后续无该变量的会话重新提升到全局 bridge。 */
+  /** 标记按会话运行的 persistent 服务（含模板语法）；其会话配置与工具发现都忽略 bridge 中的同名实例。 */
   markSessionDependentPersistentServers(names: string[]): void {
     for (const name of names) sessionDependentPersistentServers.add(name);
   }
@@ -1488,14 +1489,13 @@ export async function syncMcpConfigToProxyAndReload(
         ([, e]) => !isRemoteEntry(e) && (e as StdioMcpServerEntry).persistent,
       ),
     ) as Record<string, StdioMcpServerEntry>;
-    const resolvedPersistentCandidates = resolveLocalMcpTemplates(
-      persistentOnly,
-    ) as Record<string, StdioMcpServerEntry>;
+    // 含模板语法的 persistent 服务一律按会话运行：bridge 的配置只取决于本地配置本身、不随会话变化，
+    // 因此后到的会话不会触发 bridge 重启（重启会换端口，导致已有会话的 MCP 断开）。
     const persistentForBridgeEntries: Array<[string, StdioMcpServerEntry]> = [];
     const skippedPersistent: string[] = [];
-    for (const [name, entry] of Object.entries(resolvedPersistentCandidates)) {
+    for (const [name, entry] of Object.entries(persistentOnly)) {
       if (
-        hasUnresolvedMcpTemplates(entry) ||
+        isSessionScopedPersistentServer(entry) ||
         sessionDependentPersistentServers.has(name)
       ) {
         skippedPersistent.push(name);
@@ -1505,7 +1505,7 @@ export async function syncMcpConfigToProxyAndReload(
     }
     if (skippedPersistent.length > 0) {
       log.info(
-        "[McpProxy] Persistent servers with unresolved session templates will run per-session:",
+        "[McpProxy] Persistent servers with templates will run per-session:",
         skippedPersistent,
       );
     }

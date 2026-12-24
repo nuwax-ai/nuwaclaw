@@ -116,35 +116,33 @@ export function hasUnresolvedMcpTemplates(entry: McpServerEntry): boolean {
 }
 
 /**
- * 为全局代理同步准备本地配置：persistent 条目若因会话变量而展开出不同结果，
- * 则降级为非 persistent，避免全局 bridge 固定使用某个会话的身份或凭据。
+ * persistent 服务是否必须按会话运行（不得进入全局 bridge）。
+ *
+ * 规则只看配置本身：stdio + persistent + 含任意模板语法，与当前会话的变量无关。
+ * 不能按“当前会话能否解析出模板”来判断：那样同一个服务是否进 bridge 取决于哪个会话先到，
+ * 后到的会话可能触发 bridge 重启并换端口，导致已有会话的 MCP 断开。
+ */
+export function isSessionScopedPersistentServer(
+  entry: McpServerEntry,
+): boolean {
+  return "command" in entry && !!entry.persistent && hasMcpTemplates(entry);
+}
+
+/**
+ * 为全局代理同步准备本地配置：含模板语法的 persistent 条目降级为非 persistent，
+ * 始终按会话运行，避免全局 bridge 固定使用某个会话的身份或凭据。
  */
 export function prepareLocalMcpConfigForGlobalSync(
   servers: Record<string, McpServerEntry>,
-  sessionEnv?: Readonly<Record<string, string>>,
 ): Record<string, McpServerEntry> {
-  if (!sessionEnv) return servers;
   return Object.fromEntries(
     Object.entries(servers)
       .filter(([, entry]) => entry && typeof entry === "object")
-      .map(([name, entry]) => {
-        if ("command" in entry && entry.persistent) {
-          const withSession = resolveMcpTemplates(entry, {
-            ...entry.env,
-            ...sessionEnv,
-          });
-          const withoutSession = resolveMcpTemplates(entry, entry.env);
-          if (
-            !rawMcpServersEqual(
-              { [name]: withSession },
-              { [name]: withoutSession },
-            )
-          ) {
-            return [name, { ...entry, persistent: false }];
-          }
-        }
-        return [name, entry];
-      }),
+      .map(([name, entry]) =>
+        isSessionScopedPersistentServer(entry)
+          ? [name, { ...entry, persistent: false }]
+          : [name, entry],
+      ),
   );
 }
 

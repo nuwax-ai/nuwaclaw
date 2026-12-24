@@ -722,10 +722,8 @@ export class UnifiedAgentService extends EventEmitter {
       try {
         const { syncMcpConfigToProxyAndReload, mcpProxyManager } =
           await import("../packages/mcp");
-        const localForGlobalSync = prepareLocalMcpConfigForGlobalSync(
-          localMcpConfig,
-          resolvedEnv,
-        );
+        const localForGlobalSync =
+          prepareLocalMcpConfigForGlobalSync(localMcpConfig);
         const demotedPersistent = Object.keys(localMcpConfig).filter((name) => {
           const before = localMcpConfig[name];
           const after = localForGlobalSync[name];

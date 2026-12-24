@@ -163,6 +163,32 @@ beforeEach(() => {
   mockExistsSync.mockReset().mockReturnValue(true);
 });
 
+/**
+ * 创建当前用例独享的默认 bridge mock。
+ * 用 vi.doMock 注册的 mock 会一直保留到后续用例；共用同一个 vi.fn 会让调用记录跨用例累积，
+ * 因此需要断言 start 调用参数的用例应使用自己创建的实例。
+ */
+function createBridgeMock(overrides: Record<string, unknown> = {}) {
+  return {
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockResolvedValue(undefined),
+    isRunning: vi.fn(() => false),
+    getBridgeUrl: vi.fn(() => null),
+    isServerHealthy: vi.fn(() => false),
+    ...overrides,
+  };
+}
+
+/**
+ * 还原为默认 bridge mock。
+ * 这里不能用 vi.doUnmock：它会覆盖文件级的 vi.mock，让后续没有自行 doMock 的用例拿到真实模块。
+ */
+function restoreDefaultBridgeMock() {
+  vi.doMock("./persistentMcpBridge", () => ({
+    persistentMcpBridge: createBridgeMock(),
+  }));
+}
+
 describe("McpProxyManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1972,13 +1998,15 @@ describe("MCP environment templates", () => {
     }
   });
 
-  it("expands explicit local stdio variables in discovery and persistent startup", async () => {
+  it("expands explicit local stdio variables in discovery and per-session launch", async () => {
     const discoverStdioMcpTools = vi.fn().mockResolvedValue(["list"]);
     vi.doMock("./discoverStdioMcpTools", () => ({ discoverStdioMcpTools }));
+    const bridge = createBridgeMock();
+    vi.doMock("./persistentMcpBridge", () => ({ persistentMcpBridge: bridge }));
     try {
       const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
         await import("./mcp");
-      const { persistentMcpBridge } = await import("./persistentMcpBridge");
+      const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
       const mcpServers = {
         fixture: {
           command: "node",
@@ -2013,20 +2041,34 @@ describe("MCP environment templates", () => {
         expect.anything(),
       );
 
+      // 含模板语法的 persistent 服务不进全局 bridge，按会话运行并使用展开后的值
       await syncMcpConfigToProxyAndReload(mcpServers);
-      expect(persistentMcpBridge.start).toHaveBeenCalledWith(
-        expect.objectContaining({
-          fixture: expect.objectContaining({
-            args: expected.args,
-            env: expect.objectContaining(expected.env),
-          }),
-        }),
+      expect(bridge.start.mock.calls.at(-1)?.[0]).not.toHaveProperty("fixture");
+
+      await mcpProxyManager.start();
+      mockWriteFileSync.mockClear();
+      mcpProxyManager.getAgentMcpConfig(
+        "chat",
+        resolveLocalMcpTemplates(mcpServers, {}),
       );
+      const entries = Object.assign(
+        {},
+        ...mockWriteFileSync.mock.calls.map(
+          ([, json]) => JSON.parse(json as string).mcpServers,
+        ),
+      );
+      expect(entries.fixture).toMatchObject({
+        args: expected.args,
+        env: expect.objectContaining(expected.env),
+      });
+
+      // 全局配置保持原始模板
       expect(mcpProxyManager.getConfig().mcpServers.fixture.env?.COPY).toBe(
         "${APP_VALUE}",
       );
     } finally {
       vi.doUnmock("./discoverStdioMcpTools");
+      restoreDefaultBridgeMock();
     }
   });
 
@@ -2291,8 +2333,11 @@ describe("MCP unresolved template handling", () => {
     expect(hasUnresolvedMcpTemplates(resolved.remote)).toBe(true);
   });
 
-  it("prepares global sync config by demoting session-dependent persistent servers", async () => {
-    const { prepareLocalMcpConfigForGlobalSync } = await import("./mcpHelpers");
+  it("demotes every persistent server containing template syntax, regardless of session env", async () => {
+    const {
+      isSessionScopedPersistentServer,
+      prepareLocalMcpConfigForGlobalSync,
+    } = await import("./mcpHelpers");
     const servers = {
       fallback: {
         command: "node",
@@ -2305,16 +2350,34 @@ describe("MCP unresolved template handling", () => {
         env: { AGENT_ID: "${AGENT_ID:-}" },
         persistent: true,
       },
-      dynamic: { command: "node", args: ["x"], persistent: false },
+      plain: {
+        command: "node",
+        args: ["literal"],
+        env: { A: "literal" },
+        persistent: true,
+      },
+      dynamic: { command: "node", args: ["${A}"], persistent: false },
+      remote: {
+        url: "https://example.com/mcp",
+        headers: { Authorization: "${TOKEN}" },
+      },
     };
 
-    const prepared = prepareLocalMcpConfigForGlobalSync(servers, {
-      AGENT_ID: "agent-1",
-    });
-    expect(prepared.fallback).toMatchObject({ persistent: true });
+    // 规则只看配置本身，与传入的会话变量无关
+    const prepared = prepareLocalMcpConfigForGlobalSync(servers);
+    expect(prepared.fallback).toMatchObject({ persistent: false });
     expect(prepared.identity).toMatchObject({ persistent: false });
+    expect(prepared.plain).toMatchObject({ persistent: true });
     expect(prepared.dynamic).toMatchObject({ persistent: false });
+    expect(prepared.remote).toBe(servers.remote);
+
+    expect(isSessionScopedPersistentServer(servers.identity)).toBe(true);
+    expect(isSessionScopedPersistentServer(servers.plain)).toBe(false);
+    expect(isSessionScopedPersistentServer(servers.dynamic)).toBe(false);
+
+    // 不改动入参
     expect(servers.identity.persistent).toBe(true);
+    expect(servers.plain.persistent).toBe(true);
   });
 
   it("skips unresolved global and local templates on the no-argument path", async () => {
@@ -2370,8 +2433,14 @@ describe("MCP unresolved template handling", () => {
     }
   });
 
-  it("runs unresolved persistent servers per-session instead of in the global bridge", async () => {
+  it("runs persistent servers with templates per-session instead of in the global bridge", async () => {
     const local = {
+      plain: {
+        command: "node",
+        args: ["--static"],
+        env: { A: "literal" },
+        persistent: true,
+      },
       safe: {
         command: "node",
         args: ["${A}"],
@@ -2385,6 +2454,8 @@ describe("MCP unresolved template handling", () => {
         persistent: true,
       },
     };
+    const bridge = createBridgeMock();
+    vi.doMock("./persistentMcpBridge", () => ({ persistentMcpBridge: bridge }));
     vi.doMock("../../db", () => ({
       readSetting: vi.fn((key: string) =>
         key === "mcp_local_config" ? { mcpServers: local } : undefined,
@@ -2393,23 +2464,23 @@ describe("MCP unresolved template handling", () => {
     }));
     try {
       const { mcpProxyManager } = await import("./mcp");
-      const { persistentMcpBridge } = await import("./persistentMcpBridge");
       const { resolveLocalMcpTemplates } = await import("./mcpHelpers");
       await mcpProxyManager.start();
       await mcpProxyManager.ensureBridgeStarted();
 
-      expect(persistentMcpBridge.start).toHaveBeenCalledWith(
-        expect.objectContaining({
-          safe: expect.objectContaining({
-            args: ["safe"],
-            env: expect.objectContaining({ A: "safe", B: "safe" }),
-          }),
+      // 只有不含模板语法的 persistent 服务进入 bridge
+      expect(bridge.start).toHaveBeenCalledTimes(1);
+      const bridgeConfig = bridge.start.mock.calls[0]?.[0];
+      expect(bridgeConfig).toMatchObject({
+        plain: expect.objectContaining({
+          command: "node",
+          args: ["--static"],
         }),
-      );
-      const bridgeConfig = vi.mocked(persistentMcpBridge.start).mock
-        .calls[0]?.[0];
+      });
+      expect(bridgeConfig).not.toHaveProperty("safe");
       expect(bridgeConfig).not.toHaveProperty("session");
 
+      // 含模板的服务（无论能否靠自身 env 解析）都按会话运行，使用展开后的值
       mockWriteFileSync.mockClear();
       mcpProxyManager.getAgentMcpConfig(
         "chat",
@@ -2421,6 +2492,11 @@ describe("MCP unresolved template handling", () => {
           ([, json]) => JSON.parse(json as string).mcpServers,
         ),
       );
+      expect(entries.safe).toMatchObject({
+        command: "node",
+        args: ["safe"],
+        env: expect.objectContaining({ A: "safe", B: "safe" }),
+      });
       expect(entries.session).toMatchObject({
         command: "node",
         args: ["agent-123"],
@@ -2428,6 +2504,7 @@ describe("MCP unresolved template handling", () => {
       });
     } finally {
       vi.doUnmock("../../db");
+      restoreDefaultBridgeMock();
     }
   });
 
@@ -2479,17 +2556,9 @@ describe("bridge 启动串行化与会话依赖服务", () => {
           resolveStart = resolve;
         }),
     );
-    const stop = vi.fn().mockResolvedValue(undefined);
-    vi.doMock("./persistentMcpBridge", () => ({
-      persistentMcpBridge: {
-        start,
-        stop,
-        isRunning: vi.fn(() => false),
-        getBridgeUrl: vi.fn(() => null),
-        isServerHealthy: vi.fn(() => false),
-      },
-    }));
-    return { start, stop, resolveStart: () => resolveStart() };
+    const bridge = createBridgeMock({ start });
+    vi.doMock("./persistentMcpBridge", () => ({ persistentMcpBridge: bridge }));
+    return { start, stop: bridge.stop, resolveStart: () => resolveStart() };
   }
 
   const writtenServerEntries = () =>
@@ -2502,6 +2571,8 @@ describe("bridge 启动串行化与会话依赖服务", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // 恢复默认 bridge mock：前面的用例可能注册过挂起的 start 且未还原
+    restoreDefaultBridgeMock();
     vi.resetModules();
     mockExistsSync.mockReturnValue(true);
   });
@@ -2532,12 +2603,7 @@ describe("bridge 启动串行化与会话依赖服务", () => {
       await import("./mcp");
     mcpProxyManager.setConfig({
       mcpServers: {
-        identity: {
-          command: "node",
-          args: ["${AGENT_ID:-}"],
-          env: { AGENT_ID: "${AGENT_ID:-}" },
-          persistent: true,
-        },
+        time: { command: "npx", args: ["-y", "mcp-time"], persistent: true },
       },
     });
 
@@ -2554,8 +2620,8 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     await prewarm;
     await flush();
     expect(start).toHaveBeenCalledTimes(2);
-    // sync 的重启在预热之后串行发生
-    expect(start.mock.calls[1][0]).not.toHaveProperty("identity");
+    // sync({}) 的重启只含默认服务，且发生在预热之后
+    expect(start.mock.calls[1][0]).not.toHaveProperty("time");
 
     resolveStart();
     await synced;
@@ -2581,6 +2647,71 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     await ensured;
     // sync 已把 bridge 标记为启动，ensureBridgeStarted 直接命中缓存
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("含模板的 persistent 服务不进 bridge：后到的会话不会触发 bridge 重启", async () => {
+    const bridge = createBridgeMock();
+    vi.doMock("./persistentMcpBridge", () => ({ persistentMcpBridge: bridge }));
+    const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
+      await import("./mcp");
+    const { prepareLocalMcpConfigForGlobalSync, resolveLocalMcpTemplates } =
+      await import("./mcpHelpers");
+    await mcpProxyManager.start();
+    // identity 带默认值模板：不带 AGENT_ID 的会话也能把它解析成合法配置
+    const local = {
+      identity: {
+        command: "node",
+        args: ["${AGENT_ID:-}"],
+        env: { AGENT_ID: "${AGENT_ID:-}" },
+        persistent: true,
+      },
+      chrome: { command: "node", args: ["--chrome"], persistent: true },
+    };
+
+    // 预热路径：无论会话变量如何，含模板的 persistent 服务都不进 bridge
+    mcpProxyManager.setConfig({ mcpServers: local });
+    const persistent = mcpProxyManager.getPersistentServers();
+    expect(persistent).not.toHaveProperty("identity");
+    expect(persistent).toHaveProperty("chrome");
+
+    // 会话 B（不带 AGENT_ID）先到
+    await syncMcpConfigToProxyAndReload(
+      prepareLocalMcpConfigForGlobalSync(local),
+    );
+    expect(bridge.start).toHaveBeenCalledTimes(1);
+    expect(bridge.start.mock.calls[0]?.[0]).not.toHaveProperty("identity");
+
+    // 会话 A（带 AGENT_ID）后到：bridge 配置不变、不重启，已有会话的 bridge URL 继续有效
+    await syncMcpConfigToProxyAndReload(
+      prepareLocalMcpConfigForGlobalSync(local),
+    );
+    await mcpProxyManager.ensureBridgeStarted();
+    expect(bridge.start).toHaveBeenCalledTimes(1);
+    restoreDefaultBridgeMock();
+
+    // 两个会话各自使用展开后的配置
+    mockWriteFileSync.mockClear();
+    mcpProxyManager.getAgentMcpConfig(
+      "chat-a",
+      resolveLocalMcpTemplates(local, { AGENT_ID: "agent-a" }),
+    );
+    mcpProxyManager.getAgentMcpConfig(
+      "chat-b",
+      resolveLocalMcpTemplates(local, {}),
+    );
+    const identityConfigs = mockWriteFileSync.mock.calls
+      .map(([, json]) => JSON.parse(json as string).mcpServers.identity)
+      .filter(Boolean);
+    expect(identityConfigs).toEqual([
+      expect.objectContaining({
+        args: ["agent-a"],
+        env: expect.objectContaining({ AGENT_ID: "agent-a" }),
+      }),
+      expect.objectContaining({
+        args: [""],
+        env: expect.objectContaining({ AGENT_ID: "" }),
+      }),
+    ]);
   });
 
   it("启动期间发生 stop() 时不阻塞；启动完成后补一次停止且不标记为已启动", async () => {
@@ -2676,6 +2807,7 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     expect(entries.chrome).toMatchObject({
       url: "http://127.0.0.1:12345/mcp/chrome",
     });
+    restoreDefaultBridgeMock();
   });
 
   it("discoverTools 对会话依赖的 persistent 服务不走 bridge，而用条目自身的配置", async () => {
@@ -2722,6 +2854,7 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     } finally {
       vi.doUnmock("./discoverStdioMcpTools");
       vi.doUnmock("./discoverRemoteMcpTools");
+      restoreDefaultBridgeMock();
     }
   });
 
