@@ -163,4 +163,92 @@ describe("sanitizeMcpServersForLog", () => {
       ],
     });
   });
+
+  it("does not throw on non-string args and logs them as strings", () => {
+    // MCP 配置来自 JSON，args 中可能出现数字 / null；脱敏在 log.debug 参数中执行，不能因此让 createSession 失败
+    const servers = [
+      {
+        name: "stdio",
+        command: "node",
+        args: ["--port", 8080, null, "--token", "t"],
+        env: [],
+      },
+    ] as unknown as AcpMcpServer[];
+
+    let sanitized: AcpMcpServer[] = [];
+    expect(() => {
+      sanitized = sanitizeMcpServersForLog(servers);
+    }).not.toThrow();
+    expect(sanitized[0]).toMatchObject({
+      args: ["--port", "8080", "", "--token", "***"],
+    });
+  });
+
+  it("masks expanded session secrets wherever their value appears", () => {
+    const sessionEnv = {
+      ANTHROPIC_API_KEY: "sk-live-secret-123",
+      SANDBOX_ACCESS_KEY: "ak-live-secret-456",
+      AGENT_ID: "agent-1",
+      // 敏感名字但取值过短：不能把所有 "1" 都打码
+      FEATURE_TOKEN: "1",
+    };
+    const servers: AcpMcpServer[] = [
+      {
+        name: "stdio",
+        command: "node",
+        args: [
+          "run",
+          "sk-live-secret-123",
+          "--auth",
+          "ak-live-secret-456",
+          "--label=ak-live-secret-456-x",
+          "--agent",
+          "agent-1",
+          "--verbose",
+          "1",
+        ],
+        env: [
+          { name: "COPY", value: "sk-live-secret-123" },
+          { name: "AGENT_ID", value: "agent-1" },
+          { name: "FEATURE_TOKEN", value: "1" },
+        ],
+      },
+      {
+        name: "remote",
+        url: "https://example.com/mcp",
+        type: "http",
+        headers: [{ name: "X-Trace", value: "ak-live-secret-456" }],
+      },
+    ];
+
+    const sanitized = sanitizeMcpServersForLog(servers, sessionEnv);
+    expect(sanitized[0]).toMatchObject({
+      args: [
+        "run",
+        "***",
+        "--auth",
+        "***",
+        "--label=***-x",
+        "--agent",
+        "agent-1",
+        "--verbose",
+        "1",
+      ],
+      env: [
+        { name: "COPY", value: "***" },
+        { name: "AGENT_ID", value: "agent-1" },
+        { name: "FEATURE_TOKEN", value: "***" },
+      ],
+    });
+    expect(sanitized[1]).toMatchObject({
+      headers: [{ name: "X-Trace", value: "***" }],
+    });
+    // 不改动入参
+    const original = servers[0] as Extract<AcpMcpServer, { command: string }>;
+    expect(original.args.slice(0, 2)).toEqual(["run", "sk-live-secret-123"]);
+    expect(original.env?.[0]).toEqual({
+      name: "COPY",
+      value: "sk-live-secret-123",
+    });
+  });
 });

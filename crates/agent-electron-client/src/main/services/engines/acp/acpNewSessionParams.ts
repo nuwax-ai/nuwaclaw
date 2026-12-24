@@ -66,13 +66,52 @@ const SENSITIVE_MCP_HEADER_KEY =
 const SENSITIVE_MCP_ARG_FLAG =
   /^--?(?:token|api[-_]?key|password|secret|authorization|credential)$/i;
 const MCP_HEADER_ARG_FLAG = /^(?:--header|-H)$/i;
+/** 短于此长度的值不作为按值脱敏的依据，避免 "1"、"true" 之类的开关值误伤普通参数。 */
+const MIN_SECRET_VALUE_LENGTH = 6;
+const MASK = "***";
 
-function sanitizeMcpArgs(args: string[]): string[] {
+/**
+ * 收集本次会话中应视为密钥的值（变量名命中敏感模式的 env 值）。
+ * 模板展开后密钥可能出现在任意参数、env 或 header 中，仅按名字匹配无法覆盖，按值打码作为兜底。
+ */
+export function collectSessionSecretValues(
+  env?: Readonly<Record<string, string>>,
+): string[] {
+  if (!env) return [];
+  const secrets = new Set<string>();
+  for (const [name, value] of Object.entries(env)) {
+    if (typeof value !== "string" || !SENSITIVE_MCP_ENV_KEY.test(name)) {
+      continue;
+    }
+    const trimmed = value.trim();
+    if (trimmed.length >= MIN_SECRET_VALUE_LENGTH) secrets.add(trimmed);
+  }
+  return [...secrets];
+}
+
+function maskSecretValues(value: string, secrets: readonly string[]): string {
+  let masked = value;
+  for (const secret of secrets) {
+    if (masked.includes(secret)) masked = masked.split(secret).join(MASK);
+  }
+  return masked;
+}
+
+/** MCP 配置来自 JSON，args 中可能出现数字等非字符串值；日志脱敏不能因此抛错。 */
+function toLoggableArg(arg: unknown): string {
+  return typeof arg === "string" ? arg : String(arg ?? "");
+}
+
+function sanitizeMcpArgs(
+  args: readonly unknown[],
+  secrets: readonly string[],
+): string[] {
   const result: string[] = [];
   let redactNext = false;
-  for (const arg of args) {
+  for (const raw of args) {
+    const arg = toLoggableArg(raw);
     if (redactNext) {
-      result.push("***");
+      result.push(MASK);
       redactNext = false;
       continue;
     }
@@ -87,26 +126,34 @@ function sanitizeMcpArgs(args: string[]): string[] {
       (SENSITIVE_MCP_ARG_FLAG.test(arg.slice(0, separator)) ||
         MCP_HEADER_ARG_FLAG.test(arg.slice(0, separator)))
     ) {
-      result.push(`${arg.slice(0, separator)}=***`);
+      result.push(`${arg.slice(0, separator)}=${MASK}`);
       continue;
     }
-    result.push(arg);
+    result.push(maskSecretValues(arg, secrets));
   }
   return result;
 }
 
-/** 日志脱敏：避免 direct-stdio 降级时把展开后的会话密钥写入日志。 */
+/**
+ * 日志脱敏：避免 direct-stdio 降级时把展开后的会话密钥写入日志。
+ * 先按名字脱敏（敏感 flag、敏感 env/header 名）；传入 sessionEnv 时再按值兜底：
+ * 凡包含本次会话密钥值的参数、env 值或 header 值一律打码。
+ */
 export function sanitizeMcpServersForLog(
   mcpServers: AcpMcpServer[],
+  sessionEnv?: Readonly<Record<string, string>>,
 ): AcpMcpServer[] {
+  const secrets = collectSessionSecretValues(sessionEnv);
   return mcpServers.map((server) => {
     if ("command" in server) {
       return {
         ...server,
-        args: sanitizeMcpArgs(server.args ?? []),
+        args: sanitizeMcpArgs(server.args ?? [], secrets),
         env: (server.env ?? []).map(({ name, value }) => ({
           name,
-          value: SENSITIVE_MCP_ENV_KEY.test(name) ? "***" : value,
+          value: SENSITIVE_MCP_ENV_KEY.test(name)
+            ? MASK
+            : maskSecretValues(String(value ?? ""), secrets),
         })),
       };
     }
@@ -114,7 +161,9 @@ export function sanitizeMcpServersForLog(
       ...server,
       headers: (server.headers ?? []).map(({ name, value }) => ({
         name,
-        value: SENSITIVE_MCP_HEADER_KEY.test(name) ? "***" : value,
+        value: SENSITIVE_MCP_HEADER_KEY.test(name)
+          ? MASK
+          : maskSecretValues(String(value ?? ""), secrets),
       })),
     };
   });

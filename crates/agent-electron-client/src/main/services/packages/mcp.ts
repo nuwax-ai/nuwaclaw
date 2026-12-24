@@ -55,7 +55,10 @@ import {
 } from "../utils/mcpServerMerge";
 import { readSetting } from "../../db";
 import { loadHostAdapter } from "./mcpHostAdapter";
-import type { HostMcpServerEntry } from "@nuwax-ai/mcp-proxy-ts/host";
+import type {
+  BridgeView,
+  HostMcpServerEntry,
+} from "@nuwax-ai/mcp-proxy-ts/host";
 
 type PerfValue = string | number | boolean | null | undefined;
 
@@ -662,6 +665,10 @@ class McpProxyManager {
   private proxyConfigDir?: string;
   /** Track whether PersistentMcpBridge has been started (lazy initialization) */
   private bridgeStarted = false;
+  /** 进行中的 bridge 启动；并发调用共享同一次启动，避免重复 spawn 与重复监听端口 */
+  private bridgeStartPromise: Promise<void> | null = null;
+  /** stop() 时递增；启动期间发生过 stop 的那次启动不再生效。 */
+  private bridgeEpoch = 0;
   private lastError: string | null = null;
 
   // --- Proxy log tail ---
@@ -902,11 +909,13 @@ class McpProxyManager {
   }
 
   /**
-   * stop() → 清除缓存状态 + 停止 PersistentMcpBridge
+   * stop() → 清除缓存状态 + 停止 PersistentMcpBridge + 清理会话级代理配置
    */
   async stop(): Promise<{ success: boolean }> {
     this.stopLogTail();
     this.cachedScriptPath = null;
+    // 使进行中的启动失效：其完成后不得再把 bridge 标记为已启动
+    this.bridgeEpoch += 1;
     this.bridgeStarted = false;
     this.lastError = null;
     try {
@@ -915,6 +924,9 @@ class McpProxyManager {
       lastBridgeConfig = null;
     } catch (e) {
       log.warn("[McpProxy] PersistentMcpBridge stop error:", e);
+    } finally {
+      // 服务停止后引擎已销毁，含凭证的代理配置不再被引用，立即删除而不必等到退出
+      this.removeProxyConfigDir();
     }
     return { success: true };
   }
@@ -939,6 +951,8 @@ class McpProxyManager {
    * 由 mcp-proxy 按需 spawn（getAgentMcpConfig 对无 bridge URL 的 server 降级为 stdio）。
    *
    * 缓存逻辑：bridgeStarted 标志为 true 时，直接 return，不重复启动。
+   * 并发调用共享同一次启动：代理的 start() 只在上一轮启动完成后才会先 stop 再重启，
+   * 并发调用会合并 servers 并泄漏子进程与 HTTP 监听。
    */
   async ensureBridgeStarted(): Promise<void> {
     const startedAt = Date.now();
@@ -950,6 +964,29 @@ class McpProxyManager {
       });
       return;
     }
+    if (!this.bridgeStartPromise) {
+      const starting = this.startBridgeOnce();
+      // 成功与失败都只结算一次；失败后清除，下一次调用可重试
+      this.bridgeStartPromise = starting.finally(() => {
+        this.bridgeStartPromise = null;
+      });
+    }
+    await this.bridgeStartPromise;
+  }
+
+  /** 等待进行中的 bridge 启动结束（失败也视为结束）；供配置同步在重启 bridge 前调用。 */
+  async awaitBridgeStart(): Promise<void> {
+    await this.bridgeStartPromise?.catch(() => {});
+  }
+
+  private async startBridgeOnce(): Promise<void> {
+    const startedAt = Date.now();
+    const epoch = this.bridgeEpoch;
+    // 与 syncMcpConfigToProxyAndReload 的重启串行：等排队中的同步结束后再判断 bridge 是否已启动。
+    // 不要在持有 syncMcpLock 时调用本方法，否则会相互等待。
+    await syncMcpLock;
+    if (this.bridgeStarted || epoch !== this.bridgeEpoch) return;
+
     // 只将 persistent 标记的 server 纳入 bridge（如 chrome-devtools）
     // 动态 MCP 不进 bridge，走 mcp-proxy stdio 按需 spawn
     const persistentServers = this.getPersistentServers();
@@ -959,6 +996,11 @@ class McpProxyManager {
           resolveLocalMcpTemplates(persistentServers),
         ) as Record<string, StdioMcpServerEntry>;
         await persistentMcpBridge.start(resolvedServers);
+        if (epoch !== this.bridgeEpoch) {
+          // 启动期间发生了 stop()：bridge 刚被重新拉起，补一次停止以保持一致
+          await persistentMcpBridge.stop().catch(() => {});
+          return;
+        }
         this.bridgeStarted = true;
         log.info(
           "[McpProxy] PersistentMcpBridge started (persistent servers):",
@@ -1091,6 +1133,17 @@ class McpProxyManager {
           skipped,
         );
       }
+    } else {
+      // 会话路径不跳过未解析的服务（保持原有透传行为），但按名字记录，便于定位连接失败的原因
+      const unresolved = Object.entries(servers)
+        .filter(([, entry]) => hasUnresolvedMcpTemplates(entry))
+        .map(([name]) => name);
+      if (unresolved.length > 0) {
+        log.warn(
+          "[McpProxy] MCP servers still contain unresolved templates after session expansion (passed through unchanged):",
+          unresolved,
+        );
+      }
     }
     if (!effectiveServers || Object.keys(effectiveServers).length === 0) {
       return null;
@@ -1128,6 +1181,11 @@ class McpProxyManager {
       }
 
       // Proxy configs can contain credentials and per-session identity headers.
+      // 目录可能已被系统临时文件清理移除：重建时仍走 mkdtemp 以保持私有权限，
+      // 而不是由 Host Adapter 以默认权限补建。
+      if (this.proxyConfigDir && !fs.existsSync(this.proxyConfigDir)) {
+        this.proxyConfigDir = undefined;
+      }
       this.proxyConfigDir ??= fs.mkdtempSync(
         path.join(os.tmpdir(), "nuwax-mcp-configs-"),
       );
@@ -1139,7 +1197,7 @@ class McpProxyManager {
         projectId,
         allowTools: this.config.allowTools,
         denyTools: this.config.denyTools,
-        bridge: persistentMcpBridge.isRunning() ? persistentMcpBridge : null,
+        bridge: this.bridgeViewForSession(),
         fallbackToDirectStdio: false,
       });
 
@@ -1156,9 +1214,25 @@ class McpProxyManager {
       proxyScriptPath: null,
       allowTools: this.config.allowTools,
       denyTools: this.config.denyTools,
-      bridge: persistentMcpBridge.isRunning() ? persistentMcpBridge : null,
+      bridge: this.bridgeViewForSession(),
       fallbackToDirectStdio: true,
     });
+  }
+
+  /**
+   * 会话可用的 bridge 视图。
+   * 已确认依赖会话变量的 persistent 服务不得复用全局 bridge 中的实例（包括并发启动残留的实例），
+   * 以便本会话始终使用自己展开后的配置。
+   */
+  private bridgeViewForSession(): BridgeView | null {
+    if (!persistentMcpBridge.isRunning()) return null;
+    return {
+      isRunning: () => persistentMcpBridge.isRunning(),
+      getBridgeUrl: (name: string) =>
+        sessionDependentPersistentServers.has(name)
+          ? null
+          : persistentMcpBridge.getBridgeUrl(name),
+    };
   }
 
   /**
@@ -1217,21 +1291,19 @@ class McpProxyManager {
 
     // Reuse PersistentMcpBridge when this server is already running there
     // (local mcp_local_config may omit `persistent` even though bridge has the server)
-    if (persistentMcpBridge.isRunning()) {
-      const bridgeUrl = persistentMcpBridge.getBridgeUrl(serverId);
-      if (bridgeUrl) {
-        log.info(
-          `[McpProxy] Tool discovery via PersistentMcpBridge: ${bridgeUrl}`,
-        );
-        try {
-          return await discoverRemoteMcpTools({
-            url: bridgeUrl,
-            transport: "streamable-http",
-          });
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          throw new Error(t("Claw.MCP.list.testFailed", msg));
-        }
+    const bridgeUrl = this.bridgeViewForSession()?.getBridgeUrl(serverId);
+    if (bridgeUrl) {
+      log.info(
+        `[McpProxy] Tool discovery via PersistentMcpBridge: ${bridgeUrl}`,
+      );
+      try {
+        return await discoverRemoteMcpTools({
+          url: bridgeUrl,
+          transport: "streamable-http",
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        throw new Error(t("Claw.MCP.list.testFailed", msg));
       }
     }
 
@@ -1354,6 +1426,9 @@ export async function syncMcpConfigToProxyAndReload(
   mcpServers: Record<string, McpServerEntry>,
 ): Promise<void> {
   await withSyncMcpLock(async () => {
+    // 预热的 bridge 启动可能仍在进行：等它结束后再比较/重启，
+    // 否则会与它并发 start，导致子进程与 HTTP 监听泄漏、残留无身份的服务实例。
+    await mcpProxyManager.awaitBridgeStart();
     const syncStartedAt = Date.now();
     // 注意：mcpServers 可以为空（用户删除了所有动态 MCP).此时应重置为仅默认服务，
     // 不在这里提前返回，让后续逻辑重置 bridge 到仅含 persistent 默认服务（chrome-devtools）的状态。

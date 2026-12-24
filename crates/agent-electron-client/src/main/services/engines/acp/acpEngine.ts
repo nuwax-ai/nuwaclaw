@@ -1306,7 +1306,7 @@ export class AcpEngine extends EventEmitter {
       systemPrompt: systemPromptTrimmed,
       systemPromptLength: systemPromptTrimmed?.length ?? 0,
       mcpServersJson: JSON.stringify(
-        sanitizeMcpServersForLog(mcpServers),
+        sanitizeMcpServersForLog(mcpServers, this.config.env),
         null,
         2,
       ),
