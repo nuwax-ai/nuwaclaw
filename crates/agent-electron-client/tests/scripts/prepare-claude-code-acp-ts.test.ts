@@ -14,13 +14,9 @@ const {
   resolveClaudeAgentSdkPlatformPackageVersion,
   getInstalledClaudeAgentSdkPlatformPackages,
   verifyClaudeAgentSdkPlatformPackage,
+  resolveTypeScriptCli,
 } = require(
-  path.join(
-    projectRoot,
-    "scripts",
-    "prepare",
-    "prepare-claude-code-acp-ts.js",
-  ),
+  path.join(projectRoot, "scripts", "prepare", "prepare-claude-code-acp-ts.js"),
 ) as {
   needsDarwinX64CrossArchBundling: (options?: {
     platform?: string;
@@ -37,6 +33,7 @@ const {
     baseDir: string,
     platformPackage: string,
   ) => void;
+  resolveTypeScriptCli: (cwd?: string) => string;
 };
 
 describe("prepare-claude-code-acp-ts helpers", () => {
@@ -47,6 +44,12 @@ describe("prepare-claude-code-acp-ts helpers", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
     tempDirs.length = 0;
+  });
+
+  it("resolves a local TypeScript CLI without npx", () => {
+    const cli = resolveTypeScriptCli(projectRoot);
+    expect(fs.existsSync(cli)).toBe(true);
+    expect(path.basename(cli)).toBe("tsc");
   });
 
   it("only enables darwin-x64 cross-arch fix for arm64 host building x64", () => {
@@ -132,7 +135,10 @@ describe("prepare-claude-code-acp-ts helpers", () => {
         "claude-agent-sdk",
         "package.json",
       ),
-      JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.0.0" }),
+      JSON.stringify({
+        name: "@anthropic-ai/claude-agent-sdk",
+        version: "0.0.0",
+      }),
       "utf8",
     );
     fs.mkdirSync(
@@ -168,7 +174,10 @@ describe("prepare-claude-code-acp-ts helpers", () => {
         "claude-agent-sdk",
         "package.json",
       ),
-      JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.0.0" }),
+      JSON.stringify({
+        name: "@anthropic-ai/claude-agent-sdk",
+        version: "0.0.0",
+      }),
       "utf8",
     );
     fs.mkdirSync(

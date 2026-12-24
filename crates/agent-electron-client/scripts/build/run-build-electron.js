@@ -7,8 +7,9 @@
  * - CI：workflow 通过 TARGET_ARCH 传入 matrix.arch
  * - 本地：从 electron-builder 的 --x64 / --arm64 参数推导并注入 TARGET_ARCH
  */
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const { getProjectRoot } = require('../utils/project-paths');
+const { resolvePackageBin } = require('../utils/local-cli');
 
 /**
  * 从 electron-builder CLI 参数解析目标 CPU 架构。
@@ -58,6 +59,10 @@ function resolveTargetArch(argv, env = process.env, hostArch = process.arch) {
   return String(hostArch).trim().toLowerCase();
 }
 
+function resolveElectronBuilderCli() {
+  return resolvePackageBin('electron-builder', 'electron-builder');
+}
+
 function main() {
   const projectRoot = getProjectRoot();
   const extraArgs = process.argv.slice(2);
@@ -97,14 +102,21 @@ function main() {
     console.log('[build:electron] SKIP_PREPARE=1, skipping prepare:all');
   }
 
-  const cmd = `npx electron-builder --config.compression=maximum ${extraArgs.join(' ')}`;
-  console.log('[build:electron]', cmd);
-  execSync(cmd, { cwd: projectRoot, stdio: 'inherit' });
+  const cli = resolveElectronBuilderCli();
+  const args = ['--config.compression=maximum', ...extraArgs];
+  console.log('[build:electron] electron-builder CLI:', cli);
+  console.log('[build:electron] args:', args.join(' '));
+  execFileSync(process.execPath, [cli, ...args], {
+    cwd: projectRoot,
+    stdio: 'inherit',
+    env: process.env,
+  });
 }
 
 module.exports = {
   parseArchFromElectronBuilderArgs,
   resolveTargetArch,
+  resolveElectronBuilderCli,
 };
 
 if (require.main === module) {

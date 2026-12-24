@@ -4,7 +4,7 @@
  *
  * 逻辑：
  *   1. 按 package.json bundledSources.claude-code-acp-ts.tag 克隆或 fetch 该 tag
- *   2. 提交变化，或缺少 dist / node_modules 时：npm install + npx tsc
+ *   2. 提交变化，或缺少 dist / node_modules 时：npm install + 本地 tsc
  *   3. 复制到 resources/claude-code-acp-ts/
  *
  * 源码钉在 tag 上，不跟踪分支。换版本只改 package.json 里的 tag。
@@ -22,8 +22,9 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const { getProjectRoot } = require('../utils/project-paths');
+const { resolvePackageBin } = require('../utils/local-cli');
 
 const projectRoot = getProjectRoot();
 const electronClientRoot = projectRoot;
@@ -53,6 +54,21 @@ function exec(cmd, opts = {}) {
 
 function execGit(cmd, opts = {}) {
   return exec(`git ${cmd}`, opts);
+}
+
+/**
+ * 优先使用源码包自己的 TypeScript；源码尚未安装依赖时回退到客户端 devDependency。
+ * 两者都通过 package.json bin 字段解析，不经过 npx。
+ */
+function resolveTypeScriptCli(cwd = electronClientRoot) {
+  try {
+    return resolvePackageBin('typescript', 'tsc', { cwd });
+  } catch (error) {
+    console.warn(
+      `[prepare-claude-code-acp-ts] ${error.message}; falling back to client TypeScript`,
+    );
+    return resolvePackageBin('typescript', 'tsc');
+  }
 }
 
 /**
@@ -342,7 +358,13 @@ function main() {
     exec(`cd "${SOURCE_DIR}" && npm install --ignore-scripts`);
 
     console.log('[prepare-claude-code-acp-ts] 构建项目...');
-    exec(`cd "${SOURCE_DIR}" && npx tsc`);
+    const tscCli = resolveTypeScriptCli(SOURCE_DIR);
+    console.log(`  $ node ${tscCli}`);
+    execFileSync(process.execPath, [tscCli], {
+      cwd: SOURCE_DIR,
+      stdio: 'inherit',
+      env: process.env,
+    });
   } else {
     console.log('[prepare-claude-code-acp-ts] 构建产物已就绪，跳过构建');
   }
@@ -385,6 +407,7 @@ module.exports = {
   getInstalledClaudeAgentSdkPlatformPackages,
   ensureClaudeAgentSdkPlatformPackage,
   verifyClaudeAgentSdkPlatformPackage,
+  resolveTypeScriptCli,
 };
 
 if (require.main === module) {
