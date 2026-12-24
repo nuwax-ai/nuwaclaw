@@ -2,9 +2,8 @@
 
 ## 当前开发线
 
-- 0.17 系列开发分支：`feature/electron-client-0.17`。
-- 首个 beta：客户端版本 `0.17.0`，标签 `prerelease-v0.17.0`。
-- 当前 stable：客户端版本 `0.17.5`，标签 `electron-v0.17.5`（开发分支 `feature/electron-client-0.17`）。
+- 0.18 系列开发分支：`feature/electron-client-0.8`；发布前经 `prerelease-v0.17.7` ~ `prerelease-v0.17.10` beta 验证。
+- 当前 stable：客户端版本 `0.18.0`，标签 `electron-v0.18.0`（开发分支 `feature/electron-client-0.8`）。
 - 客户端版本维护在 `crates/agent-electron-client/package.json`；独立共享包继续维护各自版本。
 
 ## 发布约定
