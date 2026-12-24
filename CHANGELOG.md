@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Fixed
 - **Windows：Agent 执行 `.sh` 脚本不再弹出「打开方式」** — 无沙箱时在 `OPENCODE_CONFIG_CONTENT` 注入 bundled Git Bash 作为 nuwaxcode `shell`；ACP 直连终端与 sandbox `run` 经 `bash -c` 执行；仅使用应用包内 `resources/git`（需 `prepare:git`）
 - **Removed legacy `guiAgent:*` Unix-socket service path** — desktop GUI automation now uses the standard local MCP HTTP service path (`guiServer:*`) only.
-- **MCP 配置里的 `${VAR}` / `${VAR:-默认值}` / `{env:VAR}` 模板在连接前展开** — 远程 MCP 的 `headers`/`authToken` 与 stdio MCP 的 `args`/`env` 不再把占位符原样发出：本地 MCP 以该条目自身的 `env` 为基础，并可引用本次会话 `agent_server.env` 中的全部变量（会话变量在模板查找中优先）；平台下发的 MCP 以处理后的 `agent_server.env` 为来源（不读取操作系统环境变量，未定义的变量保持原样）；含模板语法的 persistent 服务一律按会话运行、不进入全局 bridge：既避免 bridge 串用身份，也让 bridge 配置不随会话变化，新会话到来不会重启 bridge 而断开已有会话的 MCP；设置页「测试」与表单编辑器同样生效，表单编辑不再丢失 JSON 中配置的 headers/env。展开后的凭证只写入会话级代理配置，落盘配置保持原样；代理配置改用退出或停止服务时清理的私有临时目录；ACP 调试日志对密钥字段脱敏，并对展开后的会话密钥值按值打码。同时把 persistent 服务的 bridge 启动与配置同步改为串行，避免并发启动泄漏子进程和端口、或把依赖会话变量的服务路由到全局 bridge 中的无身份实例。
+- **MCP 配置里的 `${VAR}` / `${VAR:-默认值}` / `{env:VAR}` 模板在连接前展开** — 远程 MCP 的 `headers`/`authToken` 与 stdio MCP 的 `args`/`env` 不再把占位符原样发出：本地 MCP 以该条目自身的 `env` 为基础，并可引用本次会话 `agent_server.env` 中的全部变量（会话变量在模板查找中优先）；平台下发的 MCP 以处理后的 `agent_server.env` 为来源（不读取操作系统环境变量，未定义的变量保持原样）；含模板语法的 persistent 服务一律按会话运行、不进入全局 bridge：既避免 bridge 串用身份，也让 bridge 配置不随会话变化，新会话到来不会重启 bridge 而断开已有会话的 MCP；设置页「测试」与表单编辑器同样生效，表单编辑不再丢失 JSON 中配置的 headers/env。展开后的凭证只写入会话级代理配置，落盘配置保持原样；代理配置改用私有临时目录，在停止或重启全部服务、退出应用时清理；ACP 调试日志对密钥字段脱敏，并对展开后的会话密钥值按值打码。同时把 persistent 服务的 bridge 启动与配置同步改为串行，避免并发启动泄漏子进程和端口、或把依赖会话变量的服务路由到全局 bridge 中的无身份实例。
 
 ---
 

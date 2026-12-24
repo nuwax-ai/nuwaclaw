@@ -2508,6 +2508,18 @@ describe("MCP unresolved template handling", () => {
     }
   });
 
+  it("模板检测容忍非数组 args", async () => {
+    const { hasMcpTemplates, hasUnresolvedMcpTemplates } =
+      await import("./mcpHelpers");
+    expect(() =>
+      hasMcpTemplates({ command: "node", args: 42 } as any),
+    ).not.toThrow();
+    expect(hasMcpTemplates({ command: "node", args: 42 } as any)).toBe(false);
+    expect(
+      hasUnresolvedMcpTemplates({ command: "node", args: { a: 1 } } as any),
+    ).toBe(false);
+  });
+
   it("keeps session-dependent persistent servers demoted across later syncs", async () => {
     const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
       await import("./mcp");
@@ -2674,14 +2686,14 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     expect(persistent).not.toHaveProperty("identity");
     expect(persistent).toHaveProperty("chrome");
 
-    // 会话 B（不带 AGENT_ID）先到
+    // 全局同步只接收降级后的原始配置（与会话变量无关）
     await syncMcpConfigToProxyAndReload(
       prepareLocalMcpConfigForGlobalSync(local),
     );
     expect(bridge.start).toHaveBeenCalledTimes(1);
     expect(bridge.start.mock.calls[0]?.[0]).not.toHaveProperty("identity");
 
-    // 会话 A（带 AGENT_ID）后到：bridge 配置不变、不重启，已有会话的 bridge URL 继续有效
+    // 后续会话的同步输入不变：bridge 配置未变、不重启，已有会话的 bridge URL 继续有效
     await syncMcpConfigToProxyAndReload(
       prepareLocalMcpConfigForGlobalSync(local),
     );
@@ -2714,7 +2726,7 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     ]);
   });
 
-  it("启动期间发生 stop() 时不阻塞；启动完成后补一次停止且不标记为已启动", async () => {
+  it("stop() 与在途的 bridge 启动串行：等启动完成后才停止", async () => {
     const { start, stop, resolveStart } = mockBridgeWithDeferredStart();
     const { mcpProxyManager } = await import("./mcp");
     mcpProxyManager.setConfig({
@@ -2725,13 +2737,19 @@ describe("bridge 启动串行化与会话依赖服务", () => {
 
     const prewarm = mcpProxyManager.ensureBridgeStarted();
     await flush();
-    await mcpProxyManager.stop();
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // stop() 排队等待同一把锁，不得与在途的 start 交错
+    const stopping = mcpProxyManager.stop();
+    await flush();
+    expect(stop).not.toHaveBeenCalled();
 
     resolveStart();
     await prewarm;
-    expect(stop).toHaveBeenCalledTimes(2);
+    await stopping;
+    expect(stop).toHaveBeenCalledTimes(1);
 
+    // 下一次 ensure 会重新启动 bridge
     const again = mcpProxyManager.ensureBridgeStarted();
     await flush();
     expect(start).toHaveBeenCalledTimes(2);
@@ -2739,7 +2757,46 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     await again;
   });
 
-  it("stop() 会删除会话级代理配置目录", async () => {
+  it("启动与配置同步共用一把锁：慢同步 + 排队同步 + ensure 不死锁", async () => {
+    const { start, resolveStart } = mockBridgeWithDeferredStart();
+    const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
+      await import("./mcp");
+    await mcpProxyManager.start();
+    const withTimeout = <T>(promise: Promise<T>, ms = 3000) =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) =>
+          setTimeout(() => reject(new Error("deadlock: timed out")), ms),
+        ),
+      ]);
+
+    // S0：同步持锁并停留在 bridge.start
+    const s0 = syncMcpConfigToProxyAndReload({});
+    await flush();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    // S1：另一个配置同步进入排队（锁链尾已变成 S1 的锁）
+    const s1 = syncMcpConfigToProxyAndReload({
+      time: { command: "npx", args: ["-y", "mcp-time"], persistent: true },
+    });
+    await flush();
+
+    // 此时不带 MCP 的会话走到 ensureBridgeStarted。
+    // 旧实现：启动等 S1 的锁，S1 又等这次启动，形成死锁。
+    const ensured = mcpProxyManager.ensureBridgeStarted();
+    await flush();
+
+    // S0 与 S1 各会触发一次 bridge.start，依次 resolve
+    resolveStart();
+    await flush();
+    expect(start).toHaveBeenCalledTimes(2);
+    resolveStart();
+
+    await withTimeout(Promise.all([s0, s1, ensured]));
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it("stop() 保留会话级代理配置；purgeSessionConfigs 选项才删除", async () => {
     const { mcpProxyManager } = await import("./mcp");
     await mcpProxyManager.start();
     mcpProxyManager.setConfig({
@@ -2748,12 +2805,48 @@ describe("bridge 启动串行化与会话依赖服务", () => {
     mcpProxyManager.getAgentMcpConfig();
     expect(mockRmSync).not.toHaveBeenCalled();
 
+    // 面板单独停止 MCP：引擎仍存活，配置必须保留
     await mcpProxyManager.stop();
+    expect(mockRmSync).not.toHaveBeenCalled();
 
+    // 引擎已全部销毁的停止/重启全部服务流程才清理
+    await mcpProxyManager.start();
+    await mcpProxyManager.stop({ purgeSessionConfigs: true });
     expect(mockRmSync).toHaveBeenCalledWith(
       path.join("/mock/tmp", "nuwax-mcp-configs-fixture"),
       { recursive: true, force: true },
     );
+  });
+
+  it("条目删除后，内置同名服务不会残留会话依赖标记", async () => {
+    const bridge = createBridgeMock();
+    vi.doMock("./persistentMcpBridge", () => ({ persistentMcpBridge: bridge }));
+    const { mcpProxyManager, syncMcpConfigToProxyAndReload } =
+      await import("./mcp");
+    await mcpProxyManager.start();
+
+    // 模拟曾用带模板的条目覆盖内置服务，并留下标记
+    mcpProxyManager.markSessionDependentPersistentServers(["chrome-devtools"]);
+    await syncMcpConfigToProxyAndReload({
+      "chrome-devtools": {
+        command: "node",
+        args: ["${AGENT_ID:-}"],
+        persistent: true,
+      },
+    });
+    expect(bridge.start.mock.calls[0]?.[0]).not.toHaveProperty(
+      "chrome-devtools",
+    );
+
+    // 用户删除该条目：内置同名服务应重新进入 bridge
+    await syncMcpConfigToProxyAndReload({});
+    expect(bridge.start.mock.calls.at(-1)?.[0]).toHaveProperty(
+      "chrome-devtools",
+    );
+    expect(mcpProxyManager.getPersistentServers()).toHaveProperty(
+      "chrome-devtools",
+    );
+    restoreDefaultBridgeMock();
   });
 
   it("代理配置目录被系统清理后，重新以 mkdtemp 建立私有目录", async () => {

@@ -44,7 +44,6 @@ import { getGuiAgentServerUrl } from "./guiAgentServer";
 import { getWindowsMcpUrl } from "./windowsMcp";
 import { discoverStdioMcpTools } from "./discoverStdioMcpTools";
 import {
-  hasMcpTemplates,
   hasUnresolvedMcpTemplates,
   isSessionScopedPersistentServer,
   resolveLocalMcpTemplates,
@@ -666,10 +665,11 @@ class McpProxyManager {
   private proxyConfigDir?: string;
   /** Track whether PersistentMcpBridge has been started (lazy initialization) */
   private bridgeStarted = false;
-  /** 进行中的 bridge 启动；并发调用共享同一次启动，避免重复 spawn 与重复监听端口 */
+  /**
+   * 进行中的 bridge 启动；并发调用共享同一次启动。
+   * 启动本身在 syncMcpLock 内执行，与配置同步的重启、stop() 严格串行。
+   */
   private bridgeStartPromise: Promise<void> | null = null;
-  /** stop() 时递增；启动期间发生过 stop 的那次启动不再生效。 */
-  private bridgeEpoch = 0;
   private lastError: string | null = null;
 
   // --- Proxy log tail ---
@@ -910,25 +910,32 @@ class McpProxyManager {
   }
 
   /**
-   * stop() → 清除缓存状态 + 停止 PersistentMcpBridge + 清理会话级代理配置
+   * stop() → 清除缓存状态 + 停止 PersistentMcpBridge
+   *
+   * 在 syncMcpLock 内执行：会等在途的 bridge 启动/重启结束后再停止，三者不会交错。
+   *
+   * 默认保留会话级代理配置文件：面板可以单独停止 MCP 而不销毁引擎，已有引擎新建会话时代理
+   * 仍要读取这些文件（代理读不到会直接退出）。只有在引擎已全部销毁的流程（停止/重启全部服务）
+   * 才传入 purgeSessionConfigs；退出时的清理由 cleanup() 负责。
    */
-  async stop(): Promise<{ success: boolean }> {
+  async stop(options: { purgeSessionConfigs?: boolean } = {}): Promise<{
+    success: boolean;
+  }> {
     this.stopLogTail();
     this.cachedScriptPath = null;
-    // 使进行中的启动失效：其完成后不得再把 bridge 标记为已启动
-    this.bridgeEpoch += 1;
-    this.bridgeStarted = false;
     this.lastError = null;
-    try {
-      await persistentMcpBridge.stop();
-      // 重置 bridge 配置缓存，确保下次启动会重新加载
-      lastBridgeConfig = null;
-    } catch (e) {
-      log.warn("[McpProxy] PersistentMcpBridge stop error:", e);
-    } finally {
-      // 服务停止后引擎已销毁，含凭证的代理配置不再被引用，立即删除而不必等到退出
-      this.removeProxyConfigDir();
-    }
+    await withSyncMcpLock(async () => {
+      // 先删配置再停 bridge：bridge.stop() 可能挂起，含凭证的配置不应因此残留
+      if (options.purgeSessionConfigs) this.removeProxyConfigDir();
+      this.bridgeStarted = false;
+      try {
+        await persistentMcpBridge.stop();
+        // 重置 bridge 配置缓存，确保下次启动会重新加载
+        lastBridgeConfig = null;
+      } catch (e) {
+        log.warn("[McpProxy] PersistentMcpBridge stop error:", e);
+      }
+    }, "stop");
     return { success: true };
   }
 
@@ -952,8 +959,10 @@ class McpProxyManager {
    * 由 mcp-proxy 按需 spawn（getAgentMcpConfig 对无 bridge URL 的 server 降级为 stdio）。
    *
    * 缓存逻辑：bridgeStarted 标志为 true 时，直接 return，不重复启动。
-   * 并发调用共享同一次启动：代理的 start() 只在上一轮启动完成后才会先 stop 再重启，
-   * 并发调用会合并 servers 并泄漏子进程与 HTTP 监听。
+   *
+   * 串行化：并发调用共享同一次启动；启动在 syncMcpLock 内执行，与配置同步的重启、stop()
+   * 共用这一把锁。代理的 start() 只在上一轮启动完成后才会先 stop 再重启，并发调用会合并
+   * servers 并泄漏子进程与 HTTP 监听；而锁外互相等待会形成环，所以各方的等待只发生在锁上。
    */
   async ensureBridgeStarted(): Promise<void> {
     const startedAt = Date.now();
@@ -966,7 +975,10 @@ class McpProxyManager {
       return;
     }
     if (!this.bridgeStartPromise) {
-      const starting = this.startBridgeOnce();
+      const starting = withSyncMcpLock(
+        () => this.startBridgeOnce(),
+        "ensureBridge",
+      );
       // 成功与失败都只结算一次；失败后清除，下一次调用可重试
       this.bridgeStartPromise = starting.finally(() => {
         this.bridgeStartPromise = null;
@@ -975,18 +987,11 @@ class McpProxyManager {
     await this.bridgeStartPromise;
   }
 
-  /** 等待进行中的 bridge 启动结束（失败也视为结束）；供配置同步在重启 bridge 前调用。 */
-  async awaitBridgeStart(): Promise<void> {
-    await this.bridgeStartPromise?.catch(() => {});
-  }
-
+  /** 在 syncMcpLock 内执行：排在前面的同步或 stop() 可能已经改变了 bridge 的状态。 */
   private async startBridgeOnce(): Promise<void> {
     const startedAt = Date.now();
-    const epoch = this.bridgeEpoch;
-    // 与 syncMcpConfigToProxyAndReload 的重启串行：等排队中的同步结束后再判断 bridge 是否已启动。
-    // 不要在持有 syncMcpLock 时调用本方法，否则会相互等待。
-    await syncMcpLock;
-    if (this.bridgeStarted || epoch !== this.bridgeEpoch) return;
+    // 持锁期间前面的同步可能已经启动了 bridge
+    if (this.bridgeStarted) return;
 
     // 只将 persistent 标记的 server 纳入 bridge（如 chrome-devtools）
     // 动态 MCP 不进 bridge，走 mcp-proxy stdio 按需 spawn
@@ -997,11 +1002,6 @@ class McpProxyManager {
           resolveLocalMcpTemplates(persistentServers),
         ) as Record<string, StdioMcpServerEntry>;
         await persistentMcpBridge.start(resolvedServers);
-        if (epoch !== this.bridgeEpoch) {
-          // 启动期间发生了 stop()：bridge 刚被重新拉起，补一次停止以保持一致
-          await persistentMcpBridge.stop().catch(() => {});
-          return;
-        }
         this.bridgeStarted = true;
         log.info(
           "[McpProxy] PersistentMcpBridge started (persistent servers):",
@@ -1356,13 +1356,18 @@ export const mcpProxyManager = new McpProxyManager();
 let lastBridgeConfig: Record<string, StdioMcpServerEntry> | null = null;
 
 /**
- * syncMcpConfigToProxyAndReload 的锁
- * 防止并行执行导致 MCP 安装冲突（Windows 上 npx 并行安装可能报错）
- * 使用 Promise 链式实现，简洁且可靠
+ * MCP bridge 状态变更的互斥锁（Promise 链）。
+ * 持有者：syncMcpConfigToProxyAndReload（含 bridge 重启）、ensureBridgeStarted 的启动、stop()。
+ * 防止并行执行导致 MCP 安装冲突（Windows 上 npx 并行安装可能报错）以及 bridge 的并发 start。
+ *
+ * 注意：锁不可重入，持锁期间不得再调用任何会请求这把锁的函数，也不得在锁外等待其它持锁/排队者。
  */
 let syncMcpLock: Promise<void> = Promise.resolve();
 
-async function withSyncMcpLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withSyncMcpLock<T>(
+  fn: () => Promise<T>,
+  label = "sync",
+): Promise<T> {
   const requestedAt = Date.now();
   const previousLock = syncMcpLock;
   let releaseLock: () => void;
@@ -1371,7 +1376,7 @@ async function withSyncMcpLock<T>(fn: () => Promise<T>): Promise<T> {
   });
   syncMcpLock = currentLock;
 
-  await previousLock; // 等待前一个锁释放
+  await previousLock; // 等待前面的锁释放
   const lockWaitMs = Date.now() - requestedAt;
   const runStartedAt = Date.now();
   try {
@@ -1380,6 +1385,7 @@ async function withSyncMcpLock<T>(fn: () => Promise<T>): Promise<T> {
     const runMs = Date.now() - runStartedAt;
     const totalMs = Date.now() - requestedAt;
     logMcpPerfSummary("sync.lock.summary", {
+      label,
       lockWaitMs,
       runMs,
       totalMs,
@@ -1427,12 +1433,24 @@ export async function syncMcpConfigToProxyAndReload(
   mcpServers: Record<string, McpServerEntry>,
 ): Promise<void> {
   await withSyncMcpLock(async () => {
-    // 预热的 bridge 启动可能仍在进行：等它结束后再比较/重启，
-    // 否则会与它并发 start，导致子进程与 HTTP 监听泄漏、残留无身份的服务实例。
-    await mcpProxyManager.awaitBridgeStart();
     const syncStartedAt = Date.now();
     // 注意：mcpServers 可以为空（用户删除了所有动态 MCP).此时应重置为仅默认服务，
     // 不在这里提前返回，让后续逻辑重置 bridge 到仅含 persistent 默认服务（chrome-devtools）的状态。
+
+    // 会话依赖标记跟随当前配置：条目已删除或已不含模板时清除。
+    // 否则用带模板的条目覆盖内置服务（如 chrome-devtools）后再删除它，内置服务会在
+    // 进程内一直被排除在 bridge 之外。
+    for (const name of [...sessionDependentPersistentServers]) {
+      const current =
+        mcpServers?.[name] ?? DEFAULT_MCP_PROXY_CONFIG.mcpServers[name];
+      if (
+        !current ||
+        typeof current !== "object" ||
+        !isSessionScopedPersistentServer(current)
+      ) {
+        sessionDependentPersistentServers.delete(name);
+      }
+    }
 
     // 提取真实服务（过滤旧桥接项 command==='mcp-proxy')
     const extractStartedAt = Date.now();
@@ -1445,12 +1463,6 @@ export async function syncMcpConfigToProxyAndReload(
       } else {
         if (entry.command === "mcp-proxy") continue;
         if (typeof entry.command !== "string") continue;
-        if (
-          sessionDependentPersistentServers.has(name) &&
-          !hasMcpTemplates(entry)
-        ) {
-          sessionDependentPersistentServers.delete(name);
-        }
         realOnly[name] = {
           command: entry.command,
           args: Array.isArray(entry.args) ? entry.args : [],

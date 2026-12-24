@@ -147,12 +147,15 @@ export function prepareLocalMcpConfigForGlobalSync(
 }
 
 function mcpTemplateValues(entry: McpServerEntry): string[] {
-  return "url" in entry
-    ? [
-        ...Object.values(entry.headers ?? {}),
-        ...(typeof entry.authToken === "string" ? [entry.authToken] : []),
-      ]
-    : [...(entry.args ?? []), ...Object.values(entry.env ?? {})];
+  if ("url" in entry) {
+    return [
+      ...Object.values(entry.headers ?? {}),
+      ...(typeof entry.authToken === "string" ? [entry.authToken] : []),
+    ];
+  }
+  // args 来自用户 JSON，可能写成对象或数字；此时视为没有模板，而不是让整个调用抛错
+  const args = Array.isArray(entry.args) ? entry.args : [];
+  return [...args, ...Object.values(entry.env ?? {})];
 }
 
 /**
